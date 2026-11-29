@@ -4,7 +4,7 @@ use bevy_ecs::entity::Entity;
 use bevy_ecs::resource::Resource;
 use bevy_ecs::system::{Query, ResMut};
 
-use crate::components::{Issuer, Order, UnitKind, WeaponState};
+use crate::components::{Formation, Issuer, Order, UnitKind, WeaponState};
 use crate::events::{SimEvent, SimEvents};
 use crate::rng::SimRng;
 
@@ -29,6 +29,8 @@ pub struct Recipient {
     pub id: u32,
     pub callsign: String,
     pub members: Vec<Entity>,
+    /// The unit's formation (members are placed from it when it moves).
+    pub formation: Formation,
 }
 
 /// Hand each queued order to its order type, record it on the units, and
@@ -62,13 +64,26 @@ pub fn apply_orders(
                 id: u.unit.id,
                 callsign: u.unit.callsign.clone(),
                 members: u.members.0.clone(),
+                formation: *u.formation,
             })
             .collect();
         if recipients.is_empty() {
             continue;
         }
 
+        if let Order::SetFormation { shape, spacing } = order {
+            set_formation(
+                &recipients,
+                Formation { shape, spacing },
+                &mut units,
+                &mut soldiers,
+                &mut events,
+            );
+            continue;
+        }
+
         match order {
+            Order::SetFormation { .. } => {}
             Order::MoveTo { target, facing } => {
                 move_to::assign(&recipients, target, facing, &mut soldiers)
             }
@@ -102,5 +117,55 @@ pub fn apply_orders(
                 order: order.name(),
             });
         }
+    }
+}
+
+/// Change units' formation. A unit on the move re-forms toward the same
+/// destination; a halted unit re-forms where it stands (as a short move, so it
+/// reports in position); a unit doing anything else (firing, holding a line)
+/// just keeps the formation for its next move.
+fn set_formation(
+    recipients: &[Recipient],
+    formation: Formation,
+    units: &mut Query<OrderedUnit>,
+    soldiers: &mut AiSoldiers,
+    events: &mut SimEvents,
+) {
+    for r in recipients {
+        let Ok(mut u) = units.get_mut(r.entity) else {
+            continue;
+        };
+        *u.formation = formation;
+        let current = u.current.order;
+        let one = [Recipient {
+            entity: r.entity,
+            id: r.id,
+            callsign: r.callsign.clone(),
+            members: r.members.clone(),
+            formation,
+        }];
+        match current {
+            Some(Order::MoveTo { target, facing }) => {
+                move_to::assign(&one, target, facing, soldiers);
+            }
+            None => {
+                // Re-form round the unit's centre, facing the way its first
+                // AI soldier (normally the commander) faces.
+                if let Some((centre, facing)) = move_to::centre_and_facing(&r.members, soldiers) {
+                    move_to::assign(&one, centre, facing, soldiers);
+                    u.current.order = Some(Order::MoveTo {
+                        target: centre,
+                        facing,
+                    });
+                    u.current.arrived_reported = false;
+                }
+            }
+            Some(_) => {}
+        }
+        events.push(SimEvent::OrderAcknowledged {
+            unit_id: r.id,
+            callsign: r.callsign.clone(),
+            order: "formation",
+        });
     }
 }

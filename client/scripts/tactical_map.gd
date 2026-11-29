@@ -407,6 +407,7 @@ func _squad_lines() -> PackedStringArray:
 		lines.append("   %d/%d effective · %d wounded · %d down" % [
 			fit, u.soldier_ids.size(), wounded, down])
 		lines.append("   %s%s · %d rds" % [u.status, order, u.rounds])
+		lines.append("   %s" % PlatoonView.formation_text(u))
 	lines.append("")
 	lines.append("Click a unit to select · Shift+click to add")
 	lines.append("Right-click to move selected · T close")

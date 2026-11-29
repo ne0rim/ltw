@@ -6,6 +6,7 @@ extends Node3D
 ##   Ctrl+1/2/3 = toggle 1/2/3 Section, Ctrl+4 = toggle Platoon HQ
 ##   Ctrl+M     = selected units move to the point under the crosshair
 ##   Ctrl+F     = selected units fire at the point under the crosshair
+##   Hold Q     = command wheel (see CommandWheel)
 
 signal selection_changed(unit_ids: PackedInt32Array)
 signal order_given(order: String, unit_ids: PackedInt32Array, target: Vector3)
@@ -85,11 +86,29 @@ func select_only(unit_id: int) -> void:
 
 
 func order_fire() -> void:
+	order_fire_at_point(aim_point())
+
+
+## Order the selected units to fire one magazine each at `target`.
+func order_fire_at_point(target: Vector3) -> void:
 	if not _check_selection():
 		return
-	var target := aim_point()
 	sim.order_fire_at(selected, target)
 	_order_feedback("fire", target)
+
+
+## Change the selected units' formation, e.g. ("arrowhead", "open").
+func order_formation(shape: String, spacing: String) -> void:
+	if not _check_selection():
+		return
+	sim.order_formation(selected, shape, spacing)
+	var calls := PackedStringArray()
+	for u in platoon.units:
+		if selected.has(u.id):
+			calls.append(u.callsign)
+	last_message = "FORMATION %s → %s, %s" % [" ".join(calls),
+		shape.replace("_", " "), spacing]
+	order_given.emit("formation", selected, Vector3.ZERO)
 
 
 ## Point on the ground under the crosshair (or far ahead if aiming at the sky).

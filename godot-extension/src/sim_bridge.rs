@@ -6,7 +6,8 @@
 use std::path::Path;
 
 use godot::builtin::{
-    GString, PackedFloat32Array, PackedInt32Array, VarArray, VarDictionary, Vector3, vdict,
+    GString, PackedFloat32Array, PackedInt32Array, PackedStringArray, VarArray, VarDictionary,
+    Vector3, vdict,
 };
 use godot::classes::{INode, Node};
 use godot::global::{godot_error, godot_print};
@@ -15,6 +16,7 @@ use godot::obj::{Base, WithUserSignals};
 use godot::register::{GodotClass, godot_api};
 
 use crate::map_dicts;
+use ltw_core::formation::{FormationShape, Spacing};
 use ltw_core::sim::{Sim, SimConfig, defaults};
 use ltw_core::{Gait, PlayerReport, SimEvent, Stance, Transform, Velocity};
 
@@ -338,6 +340,8 @@ impl SimBridge {
                 "task_point" => &v3(u.task.map_or([0.0; 3], |t| t.point())).to_variant(),
                 "task_stage" => &u.task_stage.map_or("", |t| t.name()).to_variant(),
                 "playbook" => &u.playbook.map_or("", |p| p.name()).to_variant(),
+                "formation" => &u.formation.shape.name().to_variant(),
+                "spacing" => &u.formation.spacing.name().to_variant(),
             };
             out.push(&d.to_variant());
         }
@@ -358,6 +362,30 @@ impl SimBridge {
     fn order_fire_at(&mut self, unit_ids: PackedInt32Array, target: Vector3) {
         let ids: Vec<u32> = unit_ids.as_slice().iter().map(|i| *i as u32).collect();
         self.sim.order_fire_at(&ids, [target.x, target.y, target.z]);
+    }
+
+    /// Change units' formation (shape and spacing by name, e.g. "arrowhead",
+    /// "open"). Unknown names are reported and ignored.
+    #[func]
+    fn order_formation(&mut self, unit_ids: PackedInt32Array, shape: GString, spacing: GString) {
+        let (Some(shape), Some(spacing)) = (
+            FormationShape::from_name(&shape.to_string()),
+            Spacing::from_name(&spacing.to_string()),
+        ) else {
+            godot_error!("unknown formation {shape} / {spacing}");
+            return;
+        };
+        let ids: Vec<u32> = unit_ids.as_slice().iter().map(|i| *i as u32).collect();
+        self.sim.order_formation(&ids, shape, spacing);
+    }
+
+    /// Every formation shape's name, in menu order.
+    #[func]
+    fn formation_names(&self) -> PackedStringArray {
+        FormationShape::ALL
+            .iter()
+            .map(|f| GString::from(f.name()))
+            .collect()
     }
 
     /// Ground heights for many AI soldiers at once.

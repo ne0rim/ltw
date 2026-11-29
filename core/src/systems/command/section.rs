@@ -21,9 +21,10 @@ use bevy_ecs::query::QueryData;
 use bevy_ecs::system::{Query, ResMut};
 
 use crate::components::{
-    Controller, CurrentOrder, FireControl, Issuer, Members, Order, Task, TaskKind, TaskStage,
-    Transform, Unit, UnitKind,
+    Controller, CurrentOrder, FireControl, Formation, Issuer, Members, Order, Task, TaskKind,
+    TaskStage, Transform, Unit, UnitKind,
 };
+use crate::formation::{FormationShape, Spacing};
 use crate::systems::orders::{OrderRequest, PendingOrders};
 
 use super::geometry::{centre, direction, facing};
@@ -39,6 +40,7 @@ pub struct TaskedUnit {
     members: &'static Members,
     current: &'static CurrentOrder,
     task: &'static mut Task,
+    formation: Option<&'static Formation>,
 }
 
 pub fn command_sections(
@@ -79,6 +81,14 @@ pub fn command_sections(
 
         match stage {
             TaskStage::New => {
+                // Shake out into the formation the task calls for first.
+                let wanted = formation_for(kind);
+                if u.formation.is_some_and(|f| *f != wanted) {
+                    issue(Order::SetFormation {
+                        shape: wanted.shape,
+                        spacing: wanted.spacing,
+                    });
+                }
                 issue(move_order(kind, here));
                 u.task.set_stage(TaskStage::Moving);
             }
@@ -119,6 +129,24 @@ pub fn command_sections(
 }
 
 /// The move that starts a task, given where the unit is now.
+/// The formation a section moves in for a task: an extended line when it
+/// expects to fight on arrival, an open arrowhead otherwise. The line is in
+/// close order so it fits the platoon's section spacing (`SECTION_SPACING`).
+fn formation_for(kind: TaskKind) -> Formation {
+    match kind {
+        TaskKind::Attack { .. } | TaskKind::SupportByFire { .. } | TaskKind::Defend { .. } => {
+            Formation {
+                shape: FormationShape::ExtendedLine,
+                spacing: Spacing::Close,
+            }
+        }
+        _ => Formation {
+            shape: FormationShape::Arrowhead,
+            spacing: Spacing::Open,
+        },
+    }
+}
+
 fn move_order(kind: TaskKind, here: Option<[f32; 3]>) -> Order {
     let walk = |target: [f32; 3], facing: f32| Order::MoveTo { target, facing };
     let toward = |to: [f32; 3]| facing(direction(here.unwrap_or(to), to));

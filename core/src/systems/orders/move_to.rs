@@ -12,6 +12,7 @@ use crate::components::{
     SquadMember, Stance, Transform, Velocity, place, yaw_towards,
 };
 use crate::events::{SimEvent, SimEvents};
+use crate::formation::{self, Member as FormationMember};
 use crate::sim::SimClock;
 
 use super::apply::Recipient;
@@ -35,6 +36,7 @@ pub fn assign(units: &[Recipient], target: [f32; 3], facing: f32, soldiers: &mut
             target[1],
             target[2] + (c[1] - group[1]),
         ];
+        place_in_formation(u, soldiers);
         for m in &u.members {
             if let Ok(mut s) = soldiers.get_mut(*m) {
                 if *s.life == LifeState::Dead {
@@ -115,6 +117,59 @@ pub fn assign_line(
             s.fire.target = None;
         }
     }
+}
+
+/// Work out each living AI member's place in the unit's formation (their
+/// `FormationSlot`), in slot order, so the ranks close up after casualties.
+/// The slots are measured from the formation's centre.
+fn place_in_formation(u: &Recipient, soldiers: &mut AiSoldiers) {
+    let mut alive: Vec<(u8, Entity, FormationMember)> = u
+        .members
+        .iter()
+        .filter_map(|m| {
+            let s = soldiers.get(*m).ok()?;
+            (*s.life != LifeState::Dead).then_some((
+                s.member.slot,
+                *m,
+                FormationMember {
+                    leader: s.member.slot == 0,
+                    team: s.member.fire_team,
+                },
+            ))
+        })
+        .collect();
+    alive.sort_by_key(|(slot, _, _)| *slot);
+    let members: Vec<FormationMember> = alive.iter().map(|(_, _, m)| *m).collect();
+    let spots = formation::offsets(u.formation.shape, u.formation.spacing, &members);
+    // Centre the shape on the anchor, so a move puts the unit's middle (not
+    // its leader) on the target, whatever the shape.
+    let n = spots.len().max(1) as f32;
+    let mid = spots
+        .iter()
+        .fold((0.0, 0.0), |a, (r, f)| (a.0 + r / n, a.1 + f / n));
+    for ((_, e, _), (right, forward)) in alive.iter().zip(spots) {
+        if let Ok(mut s) = soldiers.get_mut(*e) {
+            s.slot.right = right - mid.0;
+            s.slot.forward = forward - mid.1;
+        }
+    }
+}
+
+/// Centre of a unit's living AI soldiers, and the facing of the first of them
+/// (normally the commander).
+pub fn centre_and_facing(members: &[Entity], soldiers: &AiSoldiers) -> Option<([f32; 3], f32)> {
+    let alive: Vec<([f32; 3], f32)> = members
+        .iter()
+        .filter_map(|m| soldiers.get(*m).ok())
+        .filter(|s| *s.life != LifeState::Dead)
+        .map(|s| (s.transform.position, s.transform.yaw))
+        .collect();
+    let first = alive.first()?;
+    let n = alive.len() as f32;
+    let sum = alive.iter().fold([0.0; 3], |a, (p, _)| {
+        [a[0] + p[0], a[1] + p[1], a[2] + p[2]]
+    });
+    Some(([sum[0] / n, sum[1] / n, sum[2] / n], first.1))
 }
 
 /// Average ground position (x, z) of a unit's AI soldiers.

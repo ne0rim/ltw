@@ -6,6 +6,7 @@ extends CanvasLayer
 ##   Ctrl+Alt+2  Controls  every key
 ##   Ctrl+Alt+3  Game      you, your weapon, the platoon and each section
 ##   T           Tactical map (hides the panels while open)
+##   Hold Q      Command wheel for the selected units
 ##
 ## The compass at the top always shows which way the player faces.
 
@@ -22,6 +23,7 @@ extends CanvasLayer
 @onready var game_panel: HudPanel = $GamePanel
 @onready var tactical_map: TacticalMap = $TacticalMap
 @onready var compass: Compass = $Compass
+@onready var wheel: CommandWheel = $CommandWheel
 
 const CONTROLS := [
 	"Move",
@@ -37,6 +39,7 @@ const CONTROLS := [
 	"Command",
 	"  Ctrl+1/2/3 select section · Ctrl+4 HQ",
 	"  Ctrl+M move here · Ctrl+F fire here",
+	"  Hold Q command wheel (orders, formation, spacing)",
 	"Sim",
 	"  P pause · N step one tick",
 	"  Ctrl+Alt+R revive (when killed)",
@@ -67,10 +70,23 @@ func _ready() -> void:
 
 	controls_panel.set_lines(PackedStringArray(CONTROLS))
 	tactical_map.setup(terrain, platoon, player, command)
+	wheel.setup(command, platoon, sim.formation_names())
 	sim.sim_event.connect(_on_sim_event)
 
 
 func _input(event: InputEvent) -> void:
+	# The wheel opens while Q is held and gives its order when Q is let go.
+	if event.is_action_pressed("command_wheel", false, true):
+		if not tactical_map.visible and not wheel.is_open() and not _kia.visible:
+			wheel.open()
+		get_viewport().set_input_as_handled()
+		return
+	if event.is_action_released("command_wheel", true):
+		wheel.close(true)
+		get_viewport().set_input_as_handled()
+		return
+	if wheel.is_open():
+		return
 	var map_key := event.is_action_pressed("tactical_map", false, true)
 	if map_key or (tactical_map.visible and event.is_action_pressed("ui_cancel")):
 		_toggle_map()
@@ -107,7 +123,7 @@ func show_kia(on: bool) -> void:
 
 
 func _process(_delta: float) -> void:
-	crosshair.visible = not player.is_aiming and not tactical_map.visible
+	crosshair.visible = not player.is_aiming and not tactical_map.visible and not wheel.is_open()
 	compass.visible = not tactical_map.visible
 	compass.heading_deg = Compass.heading_from_yaw(player.global_rotation.y)
 	if dev_panel.visible:

@@ -26,7 +26,7 @@ pub use inventory::{Inventory, swap_magazine};
 pub use movement::{Gait, GoalFacing, MoveGoal, Stance};
 pub use orders::{CurrentOrder, Order};
 pub use organisation::{
-    FireTeam, FormationSlot, Leader, Members, ParentUnit, SquadMember, Unit, UnitKind,
+    FireTeam, Formation, FormationSlot, Leader, Members, ParentUnit, SquadMember, Unit, UnitKind,
 };
 pub use player::{PlayerControlled, PlayerReport};
 pub use transform::{Transform, Velocity, place, yaw_towards};

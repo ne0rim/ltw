@@ -6,6 +6,8 @@
 use bevy_ecs::component::Component;
 use bevy_ecs::entity::Entity;
 
+use crate::formation::{FormationShape, Spacing};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum UnitKind {
     Platoon,
@@ -66,8 +68,19 @@ pub struct SquadMember {
     pub slot: u8,
 }
 
+/// The formation a unit moves in: its shape and spacing. Members' places are
+/// worked out from it each time the unit moves (see `crate::formation`).
+#[derive(
+    Component, Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize,
+)]
+pub struct Formation {
+    pub shape: FormationShape,
+    pub spacing: Spacing,
+}
+
 /// A soldier's place in their unit's formation: metres (right, forward) from
-/// the unit anchor, in the unit's facing. Used when the unit is ordered to move.
+/// the unit anchor, in the unit's facing. Recomputed from the unit's
+/// `Formation` and its living members whenever the unit moves.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Default)]
 pub struct FormationSlot {
     pub right: f32,

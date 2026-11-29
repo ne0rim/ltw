@@ -2,6 +2,8 @@
 
 use bevy_ecs::component::Component;
 
+use crate::formation::{FormationShape, Spacing};
+
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Order {
     /// Walk to `target` and form up facing `facing` (yaw, radians).
@@ -16,6 +18,13 @@ pub enum Order {
         radius: f32,
         start: f32,
         sweep: f32,
+    },
+    /// Change the unit's formation. A moving unit re-forms on the way; a
+    /// halted one re-forms where it stands; a firing one keeps firing and uses
+    /// it for its next move. Doesn't replace the unit's current order.
+    SetFormation {
+        shape: FormationShape,
+        spacing: Spacing,
     },
     /// Spread evenly along the line from `from` to `to`, all facing `facing`
     /// (yaw); crouched if `crouch` (behind a barricade).
@@ -34,6 +43,7 @@ impl Order {
             Self::FireAt { .. } => "fire",
             Self::Perimeter { .. } => "perimeter",
             Self::Line { .. } => "line",
+            Self::SetFormation { .. } => "formation",
         }
     }
     pub fn target(&self) -> [f32; 3] {
@@ -41,6 +51,7 @@ impl Order {
             Self::MoveTo { target, .. } | Self::FireAt { target } => target,
             Self::Perimeter { centre, .. } => centre,
             Self::Line { from, to, .. } => midpoint(from, to),
+            Self::SetFormation { .. } => [0.0; 3],
         }
     }
     /// Orders that walk soldiers somewhere and end when they have all arrived.

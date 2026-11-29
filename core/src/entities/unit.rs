@@ -2,7 +2,9 @@
 
 use bevy_ecs::bundle::Bundle;
 
-use crate::components::{Controller, CurrentOrder, Leader, Members, Side, Task, Unit, UnitKind};
+use crate::components::{
+    Controller, CurrentOrder, Formation, Leader, Members, Side, Task, Unit, UnitKind,
+};
 
 /// A unit with no members, no leader, no orders and no task yet. Set `side`
 /// and `controller` before spawning (they default to Blue / Player). Sections also get a
@@ -16,6 +18,7 @@ pub struct UnitBundle {
     pub side: Side,
     pub controller: Controller,
     pub task: Task,
+    pub formation: Formation,
 }
 
 impl UnitBundle {
@@ -33,6 +36,7 @@ impl UnitBundle {
             side: Side::default(),
             controller: Controller::default(),
             task: Task::default(),
+            formation: Formation::default(),
         }
     }
 }

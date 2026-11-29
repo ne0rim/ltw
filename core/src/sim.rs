@@ -15,16 +15,17 @@ use bevy_ecs::schedule::{IntoScheduleConfigs, Schedule};
 use bevy_ecs::world::World;
 
 use crate::components::{
-    Activity, CommissionedOfficer, Controller, CurrentOrder, FireControl, FireTeam, Gait, Health,
-    Inventory, Issuer, Leader, LifeState, Members, MoveGoal, Order, ParentUnit, Plan, PlanPhase,
-    Playbook, PlayerControlled, PlayerReport, Rank, Role, Side, Soldier, SquadMember, Stance,
-    Suppression, Task, TaskKind, TaskStage, Transform, Unit, UnitKind, Velocity, Veterancy,
+    Activity, CommissionedOfficer, Controller, CurrentOrder, FireControl, FireTeam, Formation,
+    Gait, Health, Inventory, Issuer, Leader, LifeState, Members, MoveGoal, Order, ParentUnit, Plan,
+    PlanPhase, Playbook, PlayerControlled, PlayerReport, Rank, Role, Side, Soldier, SquadMember,
+    Stance, Suppression, Task, TaskKind, TaskStage, Transform, Unit, UnitKind, Velocity, Veterancy,
     WeaponState, swap_magazine,
 };
 use crate::entities::platoon::PlatoonSpec;
 use crate::entities::soldier::Loadout;
 use crate::entities::{platoon, player};
 use crate::events::{SimEvent, SimEvents};
+use crate::formation::{FormationShape, Spacing};
 use crate::map::{ActiveMap, MapDef};
 use crate::rng::SimRng;
 use crate::save::{self, SaveError, SaveGame};
@@ -156,6 +157,7 @@ impl Sim {
                 systems::orders::apply_orders,
                 systems::orders::move_soldiers,
                 systems::terrain::keep_on_ground,
+                systems::orders::reload_weapons,
                 systems::orders::fire_control,
                 systems::combat::resolve_shots,
                 systems::combat::recover_from_suppression,
@@ -489,11 +491,12 @@ impl Sim {
                 Option<&Controller>,
                 Option<&Task>,
                 Option<&Plan>,
+                Option<&Formation>,
             ),
         )>();
         let rows: Vec<_> = q
             .iter(&self.world)
-            .map(|(u, m, l, p, o, (side, ctrl, task, plan))| {
+            .map(|(u, m, l, p, o, (side, ctrl, task, plan, formation))| {
                 (
                     u.clone(),
                     m.0.clone(),
@@ -505,6 +508,7 @@ impl Sim {
                         ctrl.copied().unwrap_or_default(),
                         task.copied().unwrap_or_default(),
                         plan.cloned(),
+                        formation.copied().unwrap_or_default(),
                     ),
                 )
             })
@@ -515,7 +519,14 @@ impl Sim {
         let mut out: Vec<UnitInfo> = rows
             .into_iter()
             .map(
-                |(u, members, leader, parent, current, (side, controller, task, plan))| UnitInfo {
+                |(
+                    u,
+                    members,
+                    leader,
+                    parent,
+                    current,
+                    (side, controller, task, plan, formation),
+                )| UnitInfo {
                     id: u.id,
                     side,
                     controller,
@@ -523,6 +534,7 @@ impl Sim {
                     task_stage: task.stage(),
                     playbook: plan.as_ref().map(|p| p.playbook),
                     plan_phase: plan.as_ref().map(|p| p.phase),
+                    formation,
                     kind: u.kind,
                     name: u.name,
                     callsign: u.callsign,
@@ -695,6 +707,17 @@ impl Sim {
         self.queue_order(unit_ids, Order::FireAt { target }, Issuer::Player);
     }
 
+    /// The player changes units' formation. A moving unit re-forms on the way,
+    /// a halted one where it stands. Applied next tick; ignored for units the
+    /// player doesn't control.
+    pub fn order_formation(&mut self, unit_ids: &[u32], shape: FormationShape, spacing: Spacing) {
+        self.queue_order(
+            unit_ids,
+            Order::SetFormation { shape, spacing },
+            Issuer::Player,
+        );
+    }
+
     /// Queue an order from any source. It is checked against each unit's
     /// controller when applied.
     pub fn queue_order(&mut self, unit_ids: &[u32], order: Order, issuer: Issuer) {
@@ -801,6 +824,8 @@ pub struct UnitInfo {
     /// How its commander is carrying the task out (AI units with sub-units).
     pub playbook: Option<Playbook>,
     pub plan_phase: Option<PlanPhase>,
+    /// The formation the unit moves in.
+    pub formation: Formation,
     pub kind: UnitKind,
     pub name: String,
     pub callsign: String,
@@ -850,6 +875,8 @@ fn unit_status(world: &World, members: &[Entity], order: Option<Order>) -> &'sta
         }
         // Fire missions end (and the order clears) once everyone is done.
         Some(Order::FireAt { .. }) => "firing",
+        // Never kept as the current order (it changes the unit's formation).
+        Some(Order::SetFormation { .. }) => "idle",
     }
 }
 
@@ -865,8 +892,10 @@ mod tests {
     };
     use std::f32::consts::PI;
 
+    use crate::components::Formation;
     use crate::components::{Issuer, Order, PlanPhase, Playbook, Side, TaskKind, TaskStage};
     use crate::events::SimEvent;
+    use crate::formation::{FormationShape, Spacing};
 
     use super::{Sim, SimConfig};
 
@@ -1198,14 +1227,24 @@ mod tests {
         // Arrived: the move order is done and the section is idle.
         let u = sim.units().into_iter().find(|u| u.id == s1).unwrap();
         assert_eq!((u.order, u.status), (None, "idle"));
-        // The section commander's slot is 2 m behind the anchor.
-        let sc = sim
+        // The section's centre is on the target, its commander at the point
+        // of the arrowhead (ahead, so further north: -Z).
+        let section: Vec<_> = sim
             .soldiers()
             .into_iter()
-            .find(|s| s.unit_id == s1 && s.slot == 0)
-            .unwrap();
+            .filter(|s| s.unit_id == s1)
+            .collect();
+        let n = section.len() as f32;
+        let (cx, cz) = section.iter().fold((0.0, 0.0), |a, s| {
+            (a.0 + s.position[0] / n, a.1 + s.position[2] / n)
+        });
         assert!(
-            (sc.position[0] - 10.0).abs() < 0.01 && (sc.position[2] - -98.0).abs() < 0.01,
+            (cx - 10.0).abs() < 0.01 && (cz - -100.0).abs() < 0.01,
+            "{cx} {cz}"
+        );
+        let sc = section.iter().find(|s| s.slot == 0).unwrap();
+        assert!(
+            (sc.position[0] - 10.0).abs() < 0.01 && sc.position[2] < -100.0,
             "{:?}",
             sc.position
         );
@@ -1338,6 +1377,75 @@ mod tests {
         assert!(events.iter().any(
             |e| matches!(e, SimEvent::Reloaded { soldier_id, .. } if *soldier_id == rifleman)
         ));
+    }
+
+    /// Rounds in an AI soldier's rifle.
+    fn loaded(sim: &mut Sim, soldier_id: u32) -> Option<u32> {
+        let e = sim.soldier_entity(soldier_id).unwrap();
+        let w = sim.world().get::<Inventory>(e).unwrap().primary.unwrap();
+        sim.world().get::<WeaponState>(w).unwrap().magazine
+    }
+
+    #[test]
+    fn empty_rifles_are_reloaded_even_when_idle() {
+        let mut sim = sim_at(30.0);
+        sim.spawn_platoon([0.0, 0.0, 0.0], 0.0);
+        let s1 = unit_id(&mut sim, "1 Section");
+        let id = sim
+            .soldiers()
+            .into_iter()
+            .find(|s| s.unit_id == s1 && !s.is_player)
+            .unwrap()
+            .id;
+        // Fired dry, no order: reloads within the magazine-change time.
+        set_ammo(&mut sim, id, 0, vec![30, 12]);
+        let events = run_seconds(&mut sim, 1.0);
+        let me = sim.soldiers().into_iter().find(|s| s.id == id).unwrap();
+        assert_eq!(me.activity, Activity::Reloading);
+        assert!(
+            events
+                .iter()
+                .all(|e| !matches!(e, SimEvent::Reloaded { .. }))
+        );
+        let events = run_seconds(&mut sim, 3.0);
+        assert!(events.iter().any(
+            |e| matches!(e, SimEvent::Reloaded { soldier_id, rounds: 30, .. } if *soldier_id == id)
+        ));
+        assert_eq!(loaded(&mut sim, id), Some(30));
+        let me = sim.soldiers().into_iter().find(|s| s.id == id).unwrap();
+        assert_eq!(me.activity, Activity::Idle);
+
+        // A part-full rifle is left alone; one with no spares stays empty.
+        set_ammo(&mut sim, id, 4, vec![30]);
+        run_seconds(&mut sim, 5.0);
+        assert_eq!(loaded(&mut sim, id), Some(4));
+        set_ammo(&mut sim, id, 0, vec![]);
+        run_seconds(&mut sim, 5.0);
+        assert_eq!(loaded(&mut sim, id), Some(0));
+    }
+
+    #[test]
+    fn soldiers_reload_after_a_fire_mission_empties_the_rifle() {
+        let mut sim = sim_at(30.0);
+        sim.spawn_platoon([0.0, 0.0, 0.0], 0.0);
+        let s2 = unit_id(&mut sim, "2 Section");
+        let ids: Vec<u32> = sim
+            .soldiers()
+            .into_iter()
+            .filter(|s| s.unit_id == s2)
+            .map(|s| s.id)
+            .collect();
+        sim.order_fire_at(&[s2], [0.0, 0.0, -100.0]);
+        let events = run_seconds(&mut sim, 90.0);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, SimEvent::FireMissionComplete { .. }))
+        );
+        // One magazine each was fired, and everyone has loaded a fresh one.
+        for id in ids {
+            assert_eq!(loaded(&mut sim, id), Some(30), "soldier {id}");
+        }
     }
 
     #[test]
@@ -1532,6 +1640,156 @@ mod tests {
             "player commanded an enemy section"
         );
         assert_eq!(sim.player_side(), Side::Blue);
+    }
+
+    /// Width (across `facing` = north) and depth of a unit's soldiers.
+    fn extent(sim: &mut Sim, unit: u32) -> (f32, f32) {
+        let pts: Vec<[f32; 3]> = sim
+            .soldiers()
+            .into_iter()
+            .filter(|s| s.unit_id == unit)
+            .map(|s| s.position)
+            .collect();
+        let span = |i: usize| {
+            let lo = pts.iter().map(|p| p[i]).fold(f32::MAX, f32::min);
+            let hi = pts.iter().map(|p| p[i]).fold(f32::MIN, f32::max);
+            hi - lo
+        };
+        (span(0), span(2))
+    }
+
+    #[test]
+    fn halted_section_reforms_where_it_stands() {
+        let mut sim = sim_at(30.0);
+        sim.spawn_platoon([0.0, 0.0, 0.0], 0.0);
+        let s1 = unit_id(&mut sim, "1 Section");
+        sim.order_formation(&[s1], FormationShape::ExtendedLine, Spacing::Close);
+        let events = run_seconds(&mut sim, 1.0);
+        assert!(events.iter().any(|e| matches!(e, SimEvent::OrderAcknowledged { unit_id, order: "formation", .. } if *unit_id == s1)));
+        run_seconds(&mut sim, 30.0);
+        let u = sim.units().into_iter().find(|u| u.id == s1).unwrap();
+        assert_eq!(
+            u.formation,
+            Formation {
+                shape: FormationShape::ExtendedLine,
+                spacing: Spacing::Close
+            }
+        );
+        assert_eq!((u.order, u.status), (None, "idle"));
+        // Ten soldiers 3 m apart in one rank, facing north.
+        let (width, depth) = extent(&mut sim, s1);
+        assert!(
+            (width - 27.0).abs() < 0.1 && depth < 0.1,
+            "{width} x {depth}"
+        );
+    }
+
+    #[test]
+    fn moving_section_reforms_on_the_way_and_keeps_its_target() {
+        let mut sim = sim_at(30.0);
+        sim.spawn_platoon([0.0, 0.0, 0.0], 0.0);
+        let s1 = unit_id(&mut sim, "1 Section");
+        let target = [0.0, 0.0, -80.0];
+        sim.order_move(&[s1], target, 0.0);
+        run_seconds(&mut sim, 2.0);
+        sim.order_formation(&[s1], FormationShape::SingleFile, Spacing::Open);
+        run_seconds(&mut sim, 1.0);
+        let u = sim.units().into_iter().find(|u| u.id == s1).unwrap();
+        assert_eq!(
+            u.order,
+            Some(Order::MoveTo {
+                target,
+                facing: 0.0
+            })
+        );
+        run_seconds(&mut sim, 60.0);
+        // One man wide, nine 7 m gaps deep.
+        let (width, depth) = extent(&mut sim, s1);
+        assert!(
+            width < 0.1 && (depth - 63.0).abs() < 0.1,
+            "{width} x {depth}"
+        );
+    }
+
+    #[test]
+    fn firing_section_keeps_firing_after_a_formation_change() {
+        let mut sim = sim_at(30.0);
+        sim.spawn_platoon([0.0, 0.0, 0.0], 0.0);
+        let s1 = unit_id(&mut sim, "1 Section");
+        sim.order_fire_at(&[s1], [0.0, 0.0, -200.0]);
+        run_seconds(&mut sim, 0.5);
+        sim.order_formation(&[s1], FormationShape::Diamond, Spacing::Close);
+        run_seconds(&mut sim, 0.5);
+        let u = sim.units().into_iter().find(|u| u.id == s1).unwrap();
+        assert!(
+            matches!(u.order, Some(Order::FireAt { .. })),
+            "{:?}",
+            u.order
+        );
+        assert_eq!(u.formation.shape, FormationShape::Diamond);
+    }
+
+    #[test]
+    fn player_cannot_change_enemy_formation() {
+        let (mut sim, enemy) = enemy_attacking(7);
+        let section = sim
+            .units()
+            .into_iter()
+            .find(|u| u.parent_id == Some(enemy))
+            .unwrap()
+            .id;
+        run_seconds(&mut sim, 1.0);
+        let before = sim.units().into_iter().find(|u| u.id == section).unwrap();
+        sim.order_formation(&[section], FormationShape::SingleFile, Spacing::Close);
+        run_seconds(&mut sim, 1.0);
+        let after = sim.units().into_iter().find(|u| u.id == section).unwrap();
+        assert_eq!(before.formation, after.formation);
+        assert_ne!(after.formation.shape, FormationShape::SingleFile);
+    }
+
+    #[test]
+    fn ai_attacks_in_extended_line() {
+        let (mut sim, enemy) = enemy_attacking(7);
+        // Sections form up first; check each one while it moves to attack.
+        let mut seen = 0;
+        for _ in 0..300 {
+            run_seconds(&mut sim, 1.0);
+            for u in sim.units().into_iter().filter(|u| {
+                u.parent_id == Some(enemy)
+                    && matches!(u.task, Some(TaskKind::Attack { .. }))
+                    && u.task_stage == Some(TaskStage::Moving)
+            }) {
+                assert_eq!(
+                    u.formation.shape,
+                    FormationShape::ExtendedLine,
+                    "{}",
+                    u.name
+                );
+                seen += 1;
+            }
+        }
+        assert!(seen > 0, "no section ever attacked");
+    }
+
+    #[test]
+    fn formation_survives_save_and_load() {
+        let mut sim = sim_at(30.0);
+        sim.spawn_platoon([0.0, 0.0, 0.0], 0.0);
+        let s2 = unit_id(&mut sim, "2 Section");
+        sim.order_formation(&[s2], FormationShape::Spearhead, Spacing::Close);
+        run_seconds(&mut sim, 1.0);
+        let save = sim.to_save();
+        let json = serde_json::to_string(&save).unwrap();
+        let back: crate::save::SaveGame = serde_json::from_str(&json).unwrap();
+        let mut loaded = Sim::from_save(sim.config, &back);
+        let u = loaded.units().into_iter().find(|u| u.id == s2).unwrap();
+        assert_eq!(
+            u.formation,
+            Formation {
+                shape: FormationShape::Spearhead,
+                spacing: Spacing::Close
+            }
+        );
     }
 
     #[test]

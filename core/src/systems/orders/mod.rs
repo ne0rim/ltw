@@ -5,8 +5,9 @@
 //! - `apply`   : take queued orders, hand each to its order type, acknowledge
 //! - `move_to` : `Order::MoveTo` / `Order::Perimeter` - formation or arc goals,
 //!   walking, "in position"; the order ends when everyone has arrived
-//! - `fire_at` : `Order::FireAt` - fire missions, shooting, magazine changes;
+//! - `fire_at` : `Order::FireAt` - fire missions and shooting;
 //!   each soldier fires one magazine's worth, then the order ends
+//! - `reload`  : AI soldiers change magazines whenever their rifle is empty
 //! - `queries` : named queries shared by the order systems
 //!
 //! To add an order type: add a variant to `Order`, a file here with an
@@ -18,10 +19,12 @@ mod apply;
 mod fire_at;
 mod move_to;
 mod queries;
+mod reload;
 
 pub use apply::{OrderRequest, PendingOrders, apply_orders};
 pub use fire_at::{fire_control, report_fire_complete};
 pub use move_to::{move_soldiers, report_in_position};
+pub use reload::reload_weapons;
 
 /// Tuning values for orders. They'll move into data files later.
 pub mod tuning {

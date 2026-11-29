@@ -5,6 +5,7 @@
 [ext_resource type="PackedScene" path="res://scenes/ui/crosshair.tscn" id="3_crosshair"]
 [ext_resource type="PackedScene" path="res://scenes/ui/tactical_map.tscn" id="4_map"]
 [ext_resource type="Script" path="res://scripts/compass.gd" id="5_compass"]
+[ext_resource type="Script" path="res://scripts/command_wheel.gd" id="6_wheel"]
 
 [node name="HUD" type="CanvasLayer"]
 script = ExtResource("1_hud")
@@ -56,3 +57,13 @@ script = ExtResource("2_panel")
 title = "PLATOON"
 
 [node name="TacticalMap" parent="." instance=ExtResource("4_map")]
+
+[node name="CommandWheel" type="Control" parent="."]
+visible = false
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("6_wheel")

@@ -101,8 +101,9 @@ func unit_status_lines() -> PackedStringArray:
 	var out := PackedStringArray()
 	for u in my_units():
 		var mark := "▶" if _selected.has(u.id) else " "
-		out.append("%s[%s] %s · %d men · %s · %d rds" % [
-			mark, u.callsign, _short_name(u), u.soldier_ids.size(), u.status, u.rounds])
+		out.append("%s[%s] %s · %d men · %s · %s · %d rds" % [
+			mark, u.callsign, _short_name(u), u.soldier_ids.size(), u.status,
+			formation_text(u), u.rounds])
 	return out
 
 
@@ -117,6 +118,11 @@ func enemy_status_lines() -> PackedStringArray:
 		out.append("[%s] %s · %s%s · %s · %s" % [u.callsign, u.name, u.task, how,
 			u.task_stage, u.status])
 	return out
+
+
+## "arrowhead, open" for a unit dictionary.
+static func formation_text(u: Dictionary) -> String:
+	return "%s, %s" % [String(u.get("formation", "")).replace("_", " "), u.get("spacing", "")]
 
 
 func _short_name(u: Dictionary) -> String:

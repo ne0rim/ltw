@@ -1,8 +1,8 @@
 //! `Order::FireAt`: stay put and fire one magazine's worth at a point.
 //!
 //! Each soldier gets a budget of one magazine (their weapon's capacity) when
-//! the order is given. A partly used magazine is swapped mid-mission, so they
-//! still fire a full magazine's worth. When every soldier in the unit is done
+//! the order is given. If the magazine runs dry mid-mission they reload
+//! (`reload`) and carry on, so they still fire a full magazine's worth. When every soldier in the unit is done
 //! (or out of ammo), the unit reports and its order clears.
 //!
 //! Each round becomes a `ShotRequest` with the shooter's spread (veterancy,
@@ -16,7 +16,7 @@ use bevy_ecs::system::{Query, Res, ResMut};
 use crate::ballistics;
 use crate::components::{
     Activity, FireControl, Inventory, LifeState, Order, PlayerControlled, Role, Soldier, Stance,
-    Suppression, Transform, Velocity, Veterancy, WeaponState, swap_magazine, yaw_towards,
+    Suppression, Transform, Velocity, Veterancy, WeaponState, yaw_towards,
 };
 use crate::events::{SimEvent, SimEvents};
 use crate::rng::SimRng;
@@ -64,15 +64,15 @@ pub struct Shooter {
     transform: &'static mut Transform,
     fire: &'static mut FireControl,
     activity: &'static mut Activity,
-    inventory: &'static mut Inventory,
+    inventory: &'static Inventory,
     stance: &'static Stance,
     veterancy: &'static Veterancy,
     suppression: &'static Suppression,
     velocity: &'static Velocity,
 }
 
-/// Fire at ordered targets: aimed singles for riflemen, bursts for gunners,
-/// magazine changes from the soldier's own pouches.
+/// Fire at ordered targets: aimed singles for riflemen, bursts for gunners.
+/// Empty magazines are changed by `reload_weapons`.
 pub fn fire_control(
     clock: Res<SimClock>,
     mut rng: ResMut<SimRng>,
@@ -89,7 +89,7 @@ pub fn fire_control(
             mut transform,
             mut fire,
             mut activity,
-            mut inventory,
+            inventory,
             stance,
             veterancy,
             suppression,
@@ -119,20 +119,9 @@ pub fn fire_control(
             continue;
         };
 
-        // Changing magazines.
+        // Changing magazines (see `reload`).
         if fire.reload_left > 0.0 {
-            fire.reload_left -= dt;
             *activity = Activity::Reloading;
-            if fire.reload_left <= 0.0 {
-                match swap_magazine(&mut inventory, &mut weapon) {
-                    Some(rounds) => events.push(SimEvent::Reloaded {
-                        soldier_id: soldier.id,
-                        rounds,
-                        magazines_left: inventory.magazines.len() as u32,
-                    }),
-                    None => fire.out_of_ammo = true,
-                }
-            }
             continue;
         }
 
@@ -143,7 +132,7 @@ pub fn fire_control(
         let rounds = weapon.magazine.unwrap_or(0);
         if rounds == 0 {
             if inventory.magazines.iter().any(|r| *r > 0) {
-                fire.reload_left = tuning::RELOAD_SECONDS;
+                // `reload_weapons` starts the change next tick.
                 *activity = Activity::Reloading;
             } else {
                 fire.out_of_ammo = true;

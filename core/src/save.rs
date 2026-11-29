@@ -25,11 +25,11 @@ use bevy_ecs::world::World;
 use serde::{Deserialize, Serialize};
 
 use crate::components::{
-    Activity, CommissionedOfficer, Controller, CurrentOrder, FireControl, FireTeam, FormationSlot,
-    Gait, GoalFacing, Health, Holder, Inventory, Leader, LifeState, Members, MoveGoal, Order,
-    ParentUnit, Plan, PlayerControlled, Rank, Role, Side, Soldier, SquadMember, Stance,
-    Suppression, Task, Transform, Unit, UnitKind, Velocity, Veterancy, WeaponState, WeaponStats,
-    weapon_spec,
+    Activity, CommissionedOfficer, Controller, CurrentOrder, FireControl, FireTeam, Formation,
+    FormationSlot, Gait, GoalFacing, Health, Holder, Inventory, Leader, LifeState, Members,
+    MoveGoal, Order, ParentUnit, Plan, PlayerControlled, Rank, Role, Side, Soldier, SquadMember,
+    Stance, Suppression, Task, Transform, Unit, UnitKind, Velocity, Veterancy, WeaponState,
+    WeaponStats, weapon_spec,
 };
 use crate::entities::platoon::NextIds;
 use crate::entities::soldier::{BodyBundle, SoldierBundle};
@@ -91,6 +91,8 @@ pub struct UnitSave {
     pub task: Task,
     #[serde(default)]
     pub plan: Option<Plan>,
+    #[serde(default)]
+    pub formation: Formation,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -229,29 +231,33 @@ pub fn capture(world: &mut World, player: Entity) -> SaveGame {
             Option<&Controller>,
             Option<&Task>,
             Option<&Plan>,
+            Option<&Formation>,
         ),
     )>();
     let mut units: Vec<UnitSave> = uq
         .iter(world)
-        .map(|(u, m, l, p, o, (side, controller, task, plan))| {
-            let o = o.copied().unwrap_or_default();
-            UnitSave {
-                id: u.id,
-                kind: u.kind,
-                name: u.name.clone(),
-                callsign: u.callsign.clone(),
-                parent: p.and_then(|p| unit_id(world, p.0)),
-                leader: l.0.and_then(|e| soldier_id(world, e)),
-                child_units: m.0.iter().filter_map(|e| unit_id(world, *e)).collect(),
-                soldiers: m.0.iter().filter_map(|e| soldier_id(world, *e)).collect(),
-                order: o.order,
-                arrived_reported: o.arrived_reported,
-                side: side.copied().unwrap_or_default(),
-                controller: controller.copied().unwrap_or_default(),
-                task: task.copied().unwrap_or_default(),
-                plan: plan.cloned(),
-            }
-        })
+        .map(
+            |(u, m, l, p, o, (side, controller, task, plan, formation))| {
+                let o = o.copied().unwrap_or_default();
+                UnitSave {
+                    id: u.id,
+                    kind: u.kind,
+                    name: u.name.clone(),
+                    callsign: u.callsign.clone(),
+                    parent: p.and_then(|p| unit_id(world, p.0)),
+                    leader: l.0.and_then(|e| soldier_id(world, e)),
+                    child_units: m.0.iter().filter_map(|e| unit_id(world, *e)).collect(),
+                    soldiers: m.0.iter().filter_map(|e| soldier_id(world, *e)).collect(),
+                    order: o.order,
+                    arrived_reported: o.arrived_reported,
+                    side: side.copied().unwrap_or_default(),
+                    controller: controller.copied().unwrap_or_default(),
+                    task: task.copied().unwrap_or_default(),
+                    plan: plan.cloned(),
+                    formation: formation.copied().unwrap_or_default(),
+                }
+            },
+        )
         .collect();
     units.sort_by_key(|u| u.id);
 
@@ -390,6 +396,7 @@ pub fn restore(world: &mut World, player: Entity, save: &SaveGame) {
         bundle.side = u.side;
         bundle.controller = u.controller;
         bundle.task = u.task;
+        bundle.formation = u.formation;
         let e = world.spawn(bundle).id();
         if let Some(plan) = &u.plan {
             world.entity_mut(e).insert(plan.clone());

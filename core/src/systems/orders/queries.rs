@@ -7,8 +7,9 @@ use bevy_ecs::query::{QueryData, Without};
 use bevy_ecs::system::Query;
 
 use crate::components::{
-    Activity, Controller, CurrentOrder, FireControl, FormationSlot, GoalFacing, Inventory,
-    LifeState, Members, MoveGoal, PlayerControlled, Stance, Transform, Unit,
+    Activity, Controller, CurrentOrder, FireControl, Formation, FormationSlot, GoalFacing,
+    Inventory, LifeState, Members, MoveGoal, PlayerControlled, SquadMember, Stance, Transform,
+    Unit,
 };
 
 /// A unit (platoon or section) and the order it is carrying out.
@@ -20,6 +21,7 @@ pub struct OrderedUnit {
     pub members: &'static Members,
     pub current: &'static mut CurrentOrder,
     pub controller: &'static Controller,
+    pub formation: &'static mut Formation,
 }
 
 /// What an order changes on a soldier.
@@ -27,7 +29,8 @@ pub struct OrderedUnit {
 #[query_data(mutable)]
 pub struct OrderedSoldier {
     pub transform: &'static Transform,
-    pub slot: &'static FormationSlot,
+    pub slot: &'static mut FormationSlot,
+    pub member: &'static SquadMember,
     pub goal: &'static mut MoveGoal,
     pub goal_facing: &'static mut GoalFacing,
     pub activity: &'static mut Activity,
