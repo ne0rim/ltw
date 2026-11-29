@@ -8,6 +8,7 @@
 [ext_resource type="Script" uid="uid://d18rcc0cqd6eo" path="res://scripts/command_input.gd" id="6_command"]
 [ext_resource type="Script" uid="uid://dcwdcb1vtn8k" path="res://scripts/map_objects.gd" id="8_objects"]
 [ext_resource type="Script" path="res://scripts/grass_field.gd" id="9_grass"]
+[ext_resource type="Script" path="res://scripts/dev_camera.gd" id="10_devcam"]
 
 [sub_resource type="ProceduralSkyMaterial" id="Sky_mat"]
 sky_top_color = Color(0.45, 0.45, 0.45, 1)
@@ -66,6 +67,11 @@ script = ExtResource("6_command")
 sim = NodePath("../SimBridge")
 platoon = NodePath("../Platoon")
 player = NodePath("../Player")
+
+[node name="DevCamera" type="Node3D" parent="." node_paths=PackedStringArray("terrain", "platoon")]
+script = ExtResource("10_devcam")
+terrain = NodePath("../Terrain")
+platoon = NodePath("../Platoon")
 
 [node name="HUD" parent="." unique_id=1289853959 node_paths=PackedStringArray("sim", "player", "platoon", "command", "view", "terrain") instance=ExtResource("4_hud")]
 sim = NodePath("../SimBridge")

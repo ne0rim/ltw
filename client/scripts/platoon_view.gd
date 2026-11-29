@@ -62,6 +62,14 @@ func _add_visual(info: Dictionary, ground_y: float) -> void:
 	_visuals[info.id] = v
 
 
+## The player's platoon's unit id (-1 if there is none).
+func my_platoon_id() -> int:
+	for u in units:
+		if u.side == my_side and u.kind == "platoon":
+			return u.id
+	return -1
+
+
 ## Units on the player's side (not the platoon itself), in id order.
 func my_units() -> Array:
 	return units.filter(func(u: Dictionary) -> bool: return u.side == my_side and u.kind != "platoon")

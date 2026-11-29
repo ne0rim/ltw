@@ -2,7 +2,9 @@
 //! they are applied at the start of the next tick so every system sees the
 //! same state. Units acknowledge orders and report back through `SimEvent`s.
 //!
-//! - `apply`   : take queued orders, hand each to its order type, acknowledge
+//! - `apply`   : take pending orders, refuse those the unit's kind can't
+//!   take, queue those given "after" (Shift), hand the rest to their order
+//!   type and acknowledge; start a unit's next queued order when it's done
 //! - `move_to` : `Order::MoveTo` / `Order::Perimeter` - formation or arc goals,
 //!   walking, "in position"; the order ends when everyone has arrived
 //! - `fire_at` : `Order::FireAt` - fire missions and shooting;
@@ -21,7 +23,7 @@ mod move_to;
 mod queries;
 mod reload;
 
-pub use apply::{OrderRequest, PendingOrders, apply_orders};
+pub use apply::{OrderRequest, PendingOrders, When, apply_orders, start_queued_orders};
 pub use fire_at::{fire_control, report_fire_complete};
 pub use move_to::{move_soldiers, report_in_position};
 pub use reload::reload_weapons;

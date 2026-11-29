@@ -20,8 +20,12 @@ extends Node3D
 @onready var _objects: MapObjects = $MapObjects
 @onready var _camera: Camera3D = $Player/Head/Camera
 @onready var _hud: Hud = $HUD
+@onready var _dev_camera: DevCamera = $DevCamera
+@onready var _grass: Node3D = $Grass
 
 var _player_dead := false
+## Dev mode: bird's-eye camera, and the AI commands the player's platoon.
+var _dev_mode := false
 
 
 func _ready() -> void:
@@ -56,6 +60,9 @@ func _ready() -> void:
 	# The player's magazines come from their Rust inventory.
 	_view.magazine_source = func() -> int: return _sim.player_reload()
 	_view.fired.connect(_on_player_fired)
+	_hud.dev_mode_requested.connect(func() -> void: set_dev_mode(not _dev_mode))
+	if _sim.is_ai_in_command():
+		_sim.take_command()  # a save made in dev mode: start in command
 
 
 ## Each round goes to the sim along the camera's line of sight (where the
@@ -73,14 +80,51 @@ func _process(_delta: float) -> void:
 		_set_player_dead(dead)
 
 
+## Dev mode hands the player's platoon to the AI (to finish the current
+## objective) and switches to a bird's-eye camera. The player's body is then
+## an AI soldier: Godot stops moving it and follows the sim instead. Leaving
+## dev mode gives command back where everyone stands.
+func set_dev_mode(on: bool) -> void:
+	if on == _dev_mode:
+		return
+	_dev_mode = on
+	if on:
+		_sim.hand_over_to_ai()
+		_dev_camera.enter(_player.global_position, _player.global_rotation.y)
+		_set_streaming_focus(_dev_camera)
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	else:
+		_sim.take_command()
+		_dev_camera.leave()
+		_camera.make_current()
+		_set_streaming_focus(_player)
+		_player.velocity = Vector3.ZERO
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	_update_player_input()
+	_hud.set_dev_mode(on)
+	_hud.show_kia(_player_dead)
+
+
+func _set_streaming_focus(focus: Node3D) -> void:
+	_terrain.set_focus(focus)
+	_grass.focus = focus
+	_objects.focus = focus
+
+
+## The player moves, looks and shoots only when alive and not in dev mode.
+func _update_player_input() -> void:
+	var on := not _player_dead and not _dev_mode
+	_player.set_physics_process(on)
+	_player.set_process_unhandled_input(on)
+	_view.visible = on
+	_view.set_process(on)
+	_view.set_process_input(on)
+	_view.set_process_unhandled_input(on)
+
+
 func _set_player_dead(dead: bool) -> void:
 	_player_dead = dead
-	_player.set_physics_process(not dead)
-	_player.set_process_unhandled_input(not dead)
-	_view.visible = not dead
-	_view.set_process(not dead)
-	_view.set_process_input(not dead)
-	_view.set_process_unhandled_input(not dead)
+	_update_player_input()
 	if dead:
 		_player.velocity = Vector3.ZERO
 		# Eyes at ground level, looking up a little: lying where you fell.
@@ -107,6 +151,7 @@ func _notification(what: int) -> void:
 	# Closing the window saves. (The editor's Stop button kills the game
 	# without this notification, so it doesn't save.)
 	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		set_dev_mode(false)  # saves are made with the player in command
 		_sim.save_game(_os_save_path())
 
 
@@ -129,6 +174,12 @@ func _restore_player() -> void:
 
 
 func _physics_process(_delta: float) -> void:
+	if _dev_mode:
+		# The AI is moving the player's soldier: follow the sim.
+		var s := _sim.get_player_state()
+		_player.global_position = s.position
+		_player.global_rotation.y = s.yaw
+		return
 	# Godot owns player movement; the sim just needs to know the result.
 	_sim.report_player(_player.global_position, _player.global_rotation.y,
 		_player.velocity, _player.stance, _player.gait)

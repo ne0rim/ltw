@@ -6,7 +6,11 @@ extends Control
 ##   Move the mouse  highlight an option: inner ring = orders, outer ring =
 ##                   formations
 ##   Release Q or    give the highlighted order (nothing highlighted, or the
-##   left-click      centre, = no order)
+##   left-click      centre, = no order); hold Shift to queue it after the
+##                   units' current orders
+##
+## Orders none of the selected units can take (a fire mission for the HQ)
+## are greyed out.
 ##   Esc / RMB       close without an order
 ##
 ## The mouse is freed while it's open, so the view doesn't turn and the rifle
@@ -72,8 +76,8 @@ func close(execute: bool) -> void:
 		return
 	visible = false
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-	if execute and _has_selection():
-		_execute(_hover)
+	if execute and _has_selection() and _allowed(_hover):
+		_execute(_hover, CommandInput.queueing())
 	_hover = []
 
 
@@ -96,19 +100,35 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 
-func _execute(option: Array) -> void:
+func _execute(option: Array, after: bool) -> void:
 	if option.is_empty():
 		return
 	var current := _current_formation()
 	match option:
 		["action", "move"]:
-			command.order_move_to(_target, _facing)
+			command.order_move_to(_target, _facing, after)
 		["action", "fire"]:
-			command.order_fire_at_point(_target)
+			command.order_fire_at_point(_target, after)
 		["action", "spacing"]:
-			command.order_formation(current[0], _other_spacing(current[1]))
+			command.order_formation(current[0], _other_spacing(current[1]), after)
 		["formation", var shape]:
-			command.order_formation(shape, current[1])
+			command.order_formation(shape, current[1], after)
+
+
+## The sim's name for the order an option gives.
+static func _order_of(option: Array) -> String:
+	if option.is_empty():
+		return ""
+	if option[0] == "formation" or option == ["action", "spacing"]:
+		return "formation"
+	return option[1]
+
+
+## Can any selected unit take the order this option gives?
+func _allowed(option: Array) -> bool:
+	if option.is_empty() or not _has_selection():
+		return false
+	return not (command.split_by_order(_order_of(option))[0] as PackedInt32Array).is_empty()
 
 
 ## Which option is under a screen point.
@@ -163,20 +183,22 @@ func _draw() -> void:
 		var label: String = ACTIONS[i][1]
 		if id == "spacing":
 			label = "%s spacing" % _other_spacing(current[1]).capitalize()
-		var lit: bool = _hover == ["action", id]
-		_draw_segment(c, inner_radius, ring_split - 6.0, i, ACTIONS.size(), lit, false, selected)
+		var ok := _allowed(["action", id])
+		var lit: bool = _hover == ["action", id] and ok
+		_draw_segment(c, inner_radius, ring_split - 6.0, i, ACTIONS.size(), lit, false, ok)
 		_draw_label(c, (inner_radius + ring_split - 6.0) / 2.0, i, ACTIONS.size(), label,
-			font, selected)
+			font, ok)
 
 	# Outer ring: formations (the current one marked).
 	for i in formations.size():
 		var shape := formations[i]
-		var lit: bool = _hover == ["formation", shape]
-		var now: bool = selected and shape == current[0]
-		_draw_segment(c, ring_split, outer_radius, i, formations.size(), lit, now, selected)
+		var ok := _allowed(["formation", shape])
+		var lit: bool = _hover == ["formation", shape] and ok
+		var now: bool = ok and shape == current[0]
+		_draw_segment(c, ring_split, outer_radius, i, formations.size(), lit, now, ok)
 		var label: String = FORMATION_LABELS.get(shape, shape)
 		_draw_label(c, (ring_split + outer_radius) / 2.0, i, formations.size(),
-			("● " + label) if now else label, font, selected)
+			("● " + label) if now else label, font, ok)
 
 	# Centre: who the orders go to.
 	draw_circle(c, dead_zone - 4.0, Color(0, 0, 0, 0.55))
@@ -187,7 +209,7 @@ func _draw() -> void:
 		_draw_text_centred(font, Vector2(c.x, y), line, font_size, Color.WHITE)
 		y += font_size + 4
 	_draw_text_centred(font, Vector2(c.x, y + 6.0),
-		"Release Q or click to order · Esc / right-click to cancel", font_size - 3,
+		"Release Q or click to order · hold Shift to queue · Esc / right-click to cancel", font_size - 3,
 		Color(0.8, 0.8, 0.8))
 
 

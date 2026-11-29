@@ -72,6 +72,15 @@ pub fn midpoint(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     ]
 }
 
+/// Orders waiting their turn: when the current order is done, the first of
+/// these starts. Given with "queue" (Shift in the client); an order given
+/// without it replaces the current order and clears the queue.
+#[derive(Component, Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct OrderQueue(pub Vec<Order>);
+
+/// Most orders a unit will hold in its queue.
+pub const MAX_QUEUED: usize = 8;
+
 /// The order a unit is carrying out (on platoon/section entities).
 #[derive(Component, Debug, Clone, Copy, PartialEq, Default)]
 pub struct CurrentOrder {

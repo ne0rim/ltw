@@ -6,8 +6,8 @@
 use std::path::Path;
 
 use godot::builtin::{
-    GString, PackedFloat32Array, PackedInt32Array, PackedStringArray, VarArray, VarDictionary,
-    Vector3, vdict,
+    GString, PackedFloat32Array, PackedInt32Array, PackedStringArray, PackedVector3Array, VarArray,
+    VarDictionary, Variant, Vector3, vdict,
 };
 use godot::classes::{INode, Node};
 use godot::global::{godot_error, godot_print};
@@ -16,6 +16,7 @@ use godot::obj::{Base, WithUserSignals};
 use godot::register::{GodotClass, godot_api};
 
 use crate::map_dicts;
+use ltw_core::components::Order;
 use ltw_core::formation::{FormationShape, Spacing};
 use ltw_core::sim::{Sim, SimConfig, defaults};
 use ltw_core::{Gait, PlayerReport, SimEvent, Stance, Transform, Velocity};
@@ -340,6 +341,12 @@ impl SimBridge {
                 "task_point" => &v3(u.task.map_or([0.0; 3], |t| t.point())).to_variant(),
                 "task_stage" => &u.task_stage.map_or("", |t| t.name()).to_variant(),
                 "playbook" => &u.playbook.map_or("", |p| p.name()).to_variant(),
+                "plan_phase" => &u.plan_phase.map_or("", |p| p.name()).to_variant(),
+                "orders" => &u.orders.iter().map(|o| GString::from(*o)).collect::<PackedStringArray>().to_variant(),
+                "queue" => &queue_dicts(&u.queue).to_variant(),
+                "route" => &u.route.iter().map(|p| v3(*p)).collect::<PackedVector3Array>().to_variant(),
+                "fire_bases" => &u.fire_bases.iter().map(|p| v3(*p)).collect::<PackedVector3Array>().to_variant(),
+                "form_up" => &u.form_up.map_or(Variant::nil(), |p| v3(p).to_variant()),
                 "formation" => &u.formation.shape.name().to_variant(),
                 "spacing" => &u.formation.spacing.name().to_variant(),
             };
@@ -349,25 +356,42 @@ impl SimBridge {
     }
 
     /// Order units (by unit id) to move to `target` and face `facing` (yaw).
-    /// Applied on the next tick; each unit answers with an `order_acknowledged` event.
+    /// `after`: queue it after their current orders (Shift) instead of now.
+    /// Applied on the next tick; each unit answers with `order_acknowledged`
+    /// (or `order_queued`).
     #[func]
-    fn order_move(&mut self, unit_ids: PackedInt32Array, target: Vector3, facing: f32) {
-        let ids: Vec<u32> = unit_ids.as_slice().iter().map(|i| *i as u32).collect();
+    fn order_move(
+        &mut self,
+        unit_ids: PackedInt32Array,
+        target: Vector3,
+        facing: f32,
+        after: bool,
+    ) {
+        let target = [target.x, target.y, target.z];
         self.sim
-            .order_move(&ids, [target.x, target.y, target.z], facing);
+            .player_order(&ids_of(&unit_ids), Order::MoveTo { target, facing }, after);
     }
 
-    /// Order units (by unit id) to fire at `target` until given another order.
+    /// Order units (by unit id) to fire a magazine each at `target` (now, or
+    /// `after` their current orders).
     #[func]
-    fn order_fire_at(&mut self, unit_ids: PackedInt32Array, target: Vector3) {
-        let ids: Vec<u32> = unit_ids.as_slice().iter().map(|i| *i as u32).collect();
-        self.sim.order_fire_at(&ids, [target.x, target.y, target.z]);
+    fn order_fire_at(&mut self, unit_ids: PackedInt32Array, target: Vector3, after: bool) {
+        let target = [target.x, target.y, target.z];
+        self.sim
+            .player_order(&ids_of(&unit_ids), Order::FireAt { target }, after);
     }
 
     /// Change units' formation (shape and spacing by name, e.g. "arrowhead",
-    /// "open"). Unknown names are reported and ignored.
+    /// "open"), now or `after` their current orders. Unknown names are
+    /// reported and ignored.
     #[func]
-    fn order_formation(&mut self, unit_ids: PackedInt32Array, shape: GString, spacing: GString) {
+    fn order_formation(
+        &mut self,
+        unit_ids: PackedInt32Array,
+        shape: GString,
+        spacing: GString,
+        after: bool,
+    ) {
         let (Some(shape), Some(spacing)) = (
             FormationShape::from_name(&shape.to_string()),
             Spacing::from_name(&spacing.to_string()),
@@ -375,8 +399,11 @@ impl SimBridge {
             godot_error!("unknown formation {shape} / {spacing}");
             return;
         };
-        let ids: Vec<u32> = unit_ids.as_slice().iter().map(|i| *i as u32).collect();
-        self.sim.order_formation(&ids, shape, spacing);
+        self.sim.player_order(
+            &ids_of(&unit_ids),
+            Order::SetFormation { shape, spacing },
+            after,
+        );
     }
 
     /// Every formation shape's name, in menu order.
@@ -410,6 +437,61 @@ impl SimBridge {
             [origin.x, origin.y, origin.z],
             [direction.x, direction.y, direction.z],
         )
+    }
+
+    /// Dev mode: hand the player's platoon (and the player's own soldier) to
+    /// the AI to finish the current objective.
+    #[func]
+    fn hand_over_to_ai(&mut self) {
+        self.sim.hand_over_to_ai();
+    }
+
+    /// Leave dev mode: the player commands their platoon again.
+    #[func]
+    fn take_command(&mut self) {
+        self.sim.take_command();
+    }
+
+    /// True while the AI commands the player's platoon.
+    #[func]
+    fn is_ai_in_command(&self) -> bool {
+        self.sim.ai_in_command()
+    }
+
+    /// A unit's mission: { briefing, kind, area_name, area_centre,
+    /// area_radius, complete, objectives: [{ id, name, kind, task, point,
+    /// state, after }] }. Empty if it has none.
+    #[func]
+    fn get_mission(&mut self, unit_id: i64) -> VarDictionary {
+        let Some(m) = self.sim.mission(unit_id as u32) else {
+            return VarDictionary::new();
+        };
+        let mut objectives = VarArray::new();
+        for o in &m.objectives {
+            let after: PackedStringArray =
+                o.after.iter().map(|a| GString::from(a.as_str())).collect();
+            let task = m.task_for(o.kind);
+            let d = vdict! {
+                "id" => &o.id.to_variant(),
+                "name" => &o.name.to_variant(),
+                "kind" => &o.kind.name().to_variant(),
+                "task" => &task.name().to_variant(),
+                "point" => &v3(task.point()).to_variant(),
+                "state" => &o.state.name().to_variant(),
+                "after" => &after.to_variant(),
+            };
+            objectives.push(&d.to_variant());
+        }
+        let area = m.area();
+        vdict! {
+            "briefing" => &m.briefing.to_variant(),
+            "kind" => &m.kind.name().to_variant(),
+            "area_name" => &area.name.to_variant(),
+            "area_centre" => &v3(area.centre).to_variant(),
+            "area_radius" => &area.radius.to_variant(),
+            "complete" => &m.is_complete().to_variant(),
+            "objectives" => &objectives.to_variant(),
+        }
     }
 
     /// Developer tool: bring a dead player back to life.
@@ -555,6 +637,63 @@ impl SimBridge {
                         "callsign" => &callsign.to_variant(),
                     },
                 ),
+                SimEvent::ObjectiveStarted {
+                    unit_id,
+                    callsign,
+                    objective,
+                } => (
+                    "objective_started",
+                    vdict! {
+                        "unit_id" => &(unit_id as i64).to_variant(),
+                        "callsign" => &callsign.to_variant(),
+                        "objective" => &objective.to_variant(),
+                    },
+                ),
+                SimEvent::ObjectiveComplete {
+                    unit_id,
+                    callsign,
+                    objective,
+                } => (
+                    "objective_complete",
+                    vdict! {
+                        "unit_id" => &(unit_id as i64).to_variant(),
+                        "callsign" => &callsign.to_variant(),
+                        "objective" => &objective.to_variant(),
+                    },
+                ),
+                SimEvent::MissionComplete {
+                    unit_id,
+                    callsign,
+                    mission,
+                } => (
+                    "mission_complete",
+                    vdict! {
+                        "unit_id" => &(unit_id as i64).to_variant(),
+                        "callsign" => &callsign.to_variant(),
+                        "mission" => &mission.to_variant(),
+                    },
+                ),
+                SimEvent::CommandHandedOver { unit_id, to_ai } => (
+                    "command_handed_over",
+                    vdict! {
+                        "unit_id" => &(unit_id as i64).to_variant(),
+                        "to_ai" => &to_ai.to_variant(),
+                    },
+                ),
+                SimEvent::OrderQueued {
+                    unit_id,
+                    callsign,
+                    order,
+                    place,
+                } => (
+                    "order_queued",
+                    vdict! {
+                        "unit_id" => &(unit_id as i64).to_variant(),
+                        "callsign" => &callsign.to_variant(),
+                        "order" => &order.to_variant(),
+                        "place" => &(place as i64).to_variant(),
+                    },
+                ),
                 SimEvent::FireMissionComplete { unit_id, callsign } => (
                     "fire_mission_complete",
                     vdict! {
@@ -607,4 +746,22 @@ impl SimBridge {
 
 fn v3(p: [f32; 3]) -> Vector3 {
     Vector3::new(p[0], p[1], p[2])
+}
+
+/// Unit ids from Godot.
+fn ids_of(unit_ids: &PackedInt32Array) -> Vec<u32> {
+    unit_ids.as_slice().iter().map(|i| *i as u32).collect()
+}
+
+/// A unit's queued orders: [{ order, target }].
+fn queue_dicts(queue: &[Order]) -> VarArray {
+    let mut out = VarArray::new();
+    for o in queue {
+        let d = vdict! {
+            "order" => &o.name().to_variant(),
+            "target" => &v3(o.target()).to_variant(),
+        };
+        out.push(&d.to_variant());
+    }
+    out
 }

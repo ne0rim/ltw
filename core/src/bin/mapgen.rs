@@ -24,7 +24,7 @@ use std::f32::consts::PI;
 use std::fs;
 use std::path::PathBuf;
 
-use ltw_core::components::{Controller, Side, TaskKind};
+use ltw_core::components::{Area, Controller, Mission, MissionKind, Side};
 use ltw_core::map::{
     ForceDef, Heightfield, MapDef, MapObject, ObjectKind, TerrainDef, yaw_from_heading,
 };
@@ -160,6 +160,12 @@ fn main() {
             position: on_ground(from_summit(BLUE_DISTANCE_M, sw)),
             facing_deg: 45.0,
             task: None,
+            mission: Some(Mission::new(
+                "Assault and capture the hilltop",
+                MissionKind::AttackArea {
+                    area: hilltop(summit),
+                },
+            )),
         },
         ForceDef {
             side: Side::Red,
@@ -170,10 +176,14 @@ fn main() {
             // Just behind the summit; the defence plan moves them forward.
             position: on_ground(from_summit(12.0, [-sw[0], -sw[1]])),
             facing_deg: 225.0,
-            task: Some(TaskKind::Defend {
-                position: summit,
-                facing: yaw_from_heading(225.0),
-            }),
+            task: None,
+            mission: Some(Mission::new(
+                "Hold the summit",
+                MissionKind::DefendArea {
+                    area: hilltop(summit),
+                    facing: yaw_from_heading(225.0),
+                },
+            )),
         },
     ];
 
@@ -405,4 +415,16 @@ fn lattice(x: i32, z: i32, seed: u32) -> f32 {
     h = h.wrapping_mul(0x5bd1_e995);
     h ^= h >> 15;
     (h as f32 / u32::MAX as f32) * 2.0 - 1.0
+}
+
+/// The summit zone both sides fight over: it takes in the barricade ring and
+/// the ground just behind it.
+const HILLTOP_RADIUS_M: f32 = BARRICADE_RING_M + 22.0;
+
+fn hilltop(summit: [f32; 3]) -> Area {
+    Area {
+        name: "the hilltop".into(),
+        centre: summit,
+        radius: HILLTOP_RADIUS_M,
+    }
 }

@@ -8,6 +8,7 @@ pub mod command;
 pub mod health;
 pub mod identity;
 pub mod inventory;
+pub mod mission;
 pub mod movement;
 pub mod orders;
 pub mod organisation;
@@ -23,11 +24,12 @@ pub use command::{
 pub use health::{Health, LifeState};
 pub use identity::{CommissionedOfficer, Rank, Role, Soldier};
 pub use inventory::{Inventory, swap_magazine};
+pub use mission::{Area, Mission, MissionKind, Objective, ObjectiveKind, ObjectiveState};
 pub use movement::{Gait, GoalFacing, MoveGoal, Stance};
-pub use orders::{CurrentOrder, Order};
+pub use orders::{CurrentOrder, MAX_QUEUED, Order, OrderQueue};
 pub use organisation::{
     FireTeam, Formation, FormationSlot, Leader, Members, ParentUnit, SquadMember, Unit, UnitKind,
 };
-pub use player::{PlayerControlled, PlayerReport};
+pub use player::{PlayerBody, PlayerControlled, PlayerReport};
 pub use transform::{Transform, Velocity, place, yaw_towards};
 pub use weapon::{Holder, WeaponSpec, WeaponState, WeaponStats, weapon_spec};

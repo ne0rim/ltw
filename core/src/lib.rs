@@ -23,6 +23,7 @@ pub mod rng;
 pub mod save;
 pub mod sim;
 pub mod systems;
+pub mod tactics;
 
 pub use components::{Gait, PlayerControlled, PlayerReport, Stance, Transform, Velocity};
 pub use events::SimEvent;

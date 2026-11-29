@@ -47,6 +47,9 @@ var _static_rect := Rect2()  # map rect the still layer was drawn for
 
 var _terrain: Terrain
 var _platoon: PlatoonView
+## The player's platoon's mission (SimBridge.get_mission), kept fresh by the
+## HUD while the map is open. Its area and current objective are drawn.
+var mission: Dictionary = {}
 var _player: Player
 var _command: CommandInput
 var _bounds := Rect2()          # world XZ shown on the map
@@ -102,7 +105,7 @@ func _gui_input(event: InputEvent) -> void:
 		_click_select(mb.position, mb.shift_pressed)
 		accept_event()
 	elif mb.button_index == MOUSE_BUTTON_RIGHT:
-		_click_move(mb.position)
+		_click_move(mb.position, mb.shift_pressed)
 		accept_event()
 
 
@@ -114,21 +117,53 @@ func _click_select(at: Vector2, add: bool) -> void:
 		_command.select_only(unit_id)
 
 
-func _click_move(at: Vector2) -> void:
+## Right-click: move there (Shift: after the units' current orders).
+func _click_move(at: Vector2, after := false) -> void:
 	var target := _to_world(at)
-	# Face the way the units travel: from their centre toward the target.
+	# Face the way the units travel: from where they'll be (the end of their
+	# queue, if queueing; else their centre) toward the target.
 	var from := Vector3.ZERO
 	var n := 0
 	for s in _platoon.soldiers:
 		if _command.selected.has(s.unit_id) and not s.is_player:
 			from += s.position
 			n += 1
+	if after:
+		var ends := _queue_ends()
+		if not ends.is_empty():
+			from = Vector3.ZERO
+			for e in ends:
+				from += e
+			n = ends.size()
 	var facing := _player.global_rotation.y
 	if n > 0:
 		var d := target - from / n
 		if Vector2(d.x, d.z).length() > 0.5:
 			facing = atan2(-d.x, -d.z)  # yaw 0 looks down -Z
-	_command.order_move_to(target, facing)
+	_command.order_move_to(target, facing, after)
+
+
+## Where each selected unit's orders end (its last queued or current target).
+func _queue_ends() -> Array:
+	var out := []
+	for u in _platoon.units:
+		if not _command.selected.has(u.id):
+			continue
+		var q: Array = u.get("queue", [])
+		if not q.is_empty():
+			out.append(q[-1].target)
+		elif u.order != "none":
+			out.append(u.order_target)
+	return out
+
+
+## A move (ring) or fire (cross) mark at a map point.
+func _order_mark(m: Control, at: Vector2, order: String, c: Color) -> void:
+	if order == "move":
+		m.draw_arc(at, 6.0, 0.0, TAU, 20, c, 2.0)
+	elif order == "fire":
+		m.draw_line(at + Vector2(-6, -6), at + Vector2(6, 6), c, 2.0)
+		m.draw_line(at + Vector2(-6, 6), at + Vector2(6, -6), c, 2.0)
 
 
 ## Unit of the soldier nearest to a screen point, or -1 if none is close.
@@ -270,6 +305,49 @@ func _draw_markers() -> void:
 	for s in _platoon.soldiers:
 		by_id[s.id] = s
 
+	# The mission's area, and where the current objective is.
+	if not mission.is_empty():
+		var at := _to_map(mission.area_centre)
+		var r: float = mission.area_radius * px_per_m
+		var zone := Color(0.85, 0.2, 0.15) if mission.kind == "attack area" else Color(0.2, 0.4, 0.9)
+		m.draw_circle(at, r, Color(zone, 0.12))
+		m.draw_arc(at, r, 0.0, TAU, 48, Color(zone, 0.9), 2.0)
+		_label(font, at + Vector2(-r, -r - 6.0), String(mission.area_name).to_upper(), zone, 13)
+		for o in mission.objectives:
+			if o.state != "active":
+				continue
+			var p := _to_map(o.point)
+			var d := 7.0
+			m.draw_colored_polygon(PackedVector2Array([p + Vector2(0, -d), p + Vector2(d, 0),
+				p + Vector2(0, d), p + Vector2(-d, 0)]), Color(1.0, 0.85, 0.3))
+			_label(font, p + Vector2(10, 4), o.name, Color(1.0, 0.85, 0.3), 12)
+
+	# The AI's plans for our side: routes still to walk (dotted), fire bases
+	# (squares) and the assault form-up (triangle).
+	for u in _platoon.units:
+		if u.side != _platoon.my_side:
+			continue
+		var c: Color = colors.get(u.id, Color(0.9, 0.9, 0.9))
+		var route: PackedVector3Array = u.get("route", PackedVector3Array())
+		if not route.is_empty():
+			var pts := PackedVector2Array([_unit_centre(u, by_id)])
+			for p in route:
+				pts.append(_to_map(p))
+			for i in pts.size() - 1:
+				m.draw_dashed_line(pts[i], pts[i + 1], Color(c, 0.9), 1.5, 3.0)
+			for i in range(1, pts.size()):
+				m.draw_circle(pts[i], 2.5, Color(c, 0.9))
+		for p in u.get("fire_bases", PackedVector3Array()):
+			var q := _to_map(p)
+			m.draw_rect(Rect2(q - Vector2(6, 6), Vector2(12, 12)), Color(1.0, 0.55, 0.2), false, 2.0)
+			_label(font, q + Vector2(9, 4), "FIRE BASE", Color(1.0, 0.55, 0.2), 11)
+		var fup = u.get("form_up")
+		if fup != null:
+			var q := _to_map(fup)
+			m.draw_colored_polygon(PackedVector2Array([q + Vector2(0, -8), q + Vector2(7, 5),
+				q + Vector2(-7, 5)]), Color(1.0, 0.85, 0.3, 0.9))
+			_label(font, q + Vector2(9, 4), "ASSAULT FUP", Color(1.0, 0.85, 0.3), 11)
+
 	# Orders: a line from each unit to its objective.
 	for u in _platoon.my_units():
 		if u.order == "none":
@@ -278,11 +356,18 @@ func _draw_markers() -> void:
 		var from := _unit_centre(u, by_id)
 		var to := _to_map(u.order_target)
 		m.draw_dashed_line(from, to, Color(c, 0.8), 1.5, 6.0)
-		if u.order == "move":
-			m.draw_arc(to, 6.0, 0.0, TAU, 20, c, 2.0)
-		else:
-			m.draw_line(to + Vector2(-6, -6), to + Vector2(6, 6), c, 2.0)
-			m.draw_line(to + Vector2(-6, 6), to + Vector2(6, -6), c, 2.0)
+		_order_mark(m, to, u.order, c)
+		# Queued orders: a dotted line on from the current one, numbered.
+		var prev := to
+		var k := 1
+		for q in u.get("queue", []):
+			var at := _to_map(q.target)
+			if q.order != "formation":
+				m.draw_dashed_line(prev, at, Color(c, 0.6), 1.5, 3.0)
+				_order_mark(m, at, q.order, Color(c, 0.8))
+				_label(font, at + Vector2(8, -6), str(k), c, 12)
+				prev = at
+			k += 1
 
 	# Soldiers.
 	for s in _platoon.soldiers:
@@ -387,28 +472,24 @@ func _squad_lines() -> PackedStringArray:
 	lines.append("1 Platoon · %d/%d effective" % [effective, total])
 	for u in _platoon.my_units():
 		var fit := 0
-		var wounded := 0
 		var down := 0
 		for id in u.soldier_ids:
 			var s: Dictionary = by_id.get(id, {})
 			match s.get("life", ""):
 				"healthy": fit += 1
-				"wounded": fit += 1; wounded += 1
+				"wounded": fit += 1
 				"incapacitated", "dead": down += 1
 		var leader: Dictionary = by_id.get(u.leader_soldier_id, {})
 		var mark := "▶ " if _command.selected.has(u.id) else ""
-		lines.append("")
+		# Two lines a unit, so the list stays clear of the orders box below.
+		var queued: int = u.get("queue", []).size()
 		lines.append("%s[%s] %s · %s %s" % [mark, u.callsign, u.name,
 			leader.get("rank", "?"), leader.get("name", "no leader")])
-		var order := ""
-		if u.order != "none":
-			var dist := _player.global_position.distance_to(u.order_target)
-			order = " · %s, %.0f m from you" % [u.order, dist]
-		lines.append("   %d/%d effective · %d wounded · %d down" % [
-			fit, u.soldier_ids.size(), wounded, down])
-		lines.append("   %s%s · %d rds" % [u.status, order, u.rounds])
-		lines.append("   %s" % PlatoonView.formation_text(u))
+		lines.append("   %d/%d fit%s · %s%s · %d rds · %s" % [fit, u.soldier_ids.size(),
+			(", %d down" % down) if down > 0 else "", u.status,
+			(" +%d queued" % queued) if queued > 0 else "", u.rounds,
+			PlatoonView.formation_text(u)])
 	lines.append("")
-	lines.append("Click a unit to select · Shift+click to add")
-	lines.append("Right-click to move selected · T close")
+	lines.append("Click: select · Shift+click: add")
+	lines.append("Right-click: move · Shift: queue · T close")
 	return lines

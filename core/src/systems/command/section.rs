@@ -25,7 +25,7 @@ use crate::components::{
     TaskStage, Transform, Unit, UnitKind,
 };
 use crate::formation::{FormationShape, Spacing};
-use crate::systems::orders::{OrderRequest, PendingOrders};
+use crate::systems::orders::{OrderRequest, PendingOrders, When};
 
 use super::geometry::{centre, direction, facing};
 use super::tuning;
@@ -76,6 +76,7 @@ pub fn command_sections(
                 units: vec![id],
                 order: o,
                 issuer: Issuer::Ai,
+                when: When::Now,
             })
         };
 
@@ -103,6 +104,18 @@ pub fn command_sections(
                 | TaskKind::Occupy { .. } => u.task.set_stage(TaskStage::InPosition),
                 TaskKind::Attack { .. } | TaskKind::MoveTo { .. } | TaskKind::Withdraw { .. } => {
                     u.task.set_stage(TaskStage::Done)
+                }
+                TaskKind::Advance { route, leg, facing } => {
+                    // On to the next waypoint, or there.
+                    if (leg as usize) + 1 < route.len() {
+                        *u.task = Task::new(TaskKind::Advance {
+                            route,
+                            leg: leg + 1,
+                            facing,
+                        });
+                    } else {
+                        u.task.set_stage(TaskStage::Done);
+                    }
                 }
                 TaskKind::Patrol { route, leg } => {
                     // On to the next waypoint (looping), issued next tick.
@@ -140,6 +153,11 @@ fn formation_for(kind: TaskKind) -> Formation {
                 spacing: Spacing::Close,
             }
         }
+        // Along a covered route: a file keeps everyone in the cover.
+        TaskKind::Advance { .. } => Formation {
+            shape: FormationShape::File,
+            spacing: Spacing::Open,
+        },
         _ => Formation {
             shape: FormationShape::Arrowhead,
             spacing: Spacing::Open,
@@ -161,6 +179,11 @@ fn move_order(kind: TaskKind, here: Option<[f32; 3]>) -> Order {
         TaskKind::Patrol { route, leg } => {
             let to = route.get(leg as usize);
             walk(to, toward(to))
+        }
+        TaskKind::Advance { route, leg, facing } => {
+            let to = route.get(leg as usize);
+            let last = leg as usize + 1 >= route.len();
+            walk(to, if last { facing } else { toward(to) })
         }
         TaskKind::Occupy { from, to, facing } => Order::Line {
             from,

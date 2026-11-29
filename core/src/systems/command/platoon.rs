@@ -29,15 +29,17 @@ use std::f32::consts::TAU;
 
 use bevy_ecs::entity::Entity;
 use bevy_ecs::query::{QueryData, With};
-use bevy_ecs::system::{Commands, Query, Res, ResMut};
+use bevy_ecs::system::{Commands, Query, Res, ResMut, SystemParam};
 
 use crate::components::{
-    Controller, Members, Plan, PlanPhase, Playbook, Soldier, Task, TaskKind, TaskStage, Transform,
-    Unit, UnitKind,
+    Controller, LifeState, Members, Plan, PlanPhase, Playbook, Route, Side, Soldier, Suppression,
+    Task, TaskKind, TaskStage, Transform, Unit, UnitKind,
 };
 use crate::events::{SimEvent, SimEvents};
 use crate::map::{ActiveMap, MapDef, MapObject, ObjectKind};
 use crate::rng::SimRng;
+use crate::sim::SimClock;
+use crate::tactics::{Ground, attack_sites, covered_route, spread_out, weights};
 
 use super::geometry::{centre, direction, distance, facing, offset};
 use super::tuning;
@@ -52,17 +54,54 @@ pub struct CommandUnit {
     members: &'static Members,
     task: &'static mut Task,
     plan: Option<&'static mut Plan>,
+    side: Option<&'static Side>,
 }
+
+/// What a commander reads about the world around them (soldiers, the clock,
+/// the map), grouped so the system's parameter list stays short.
+#[derive(SystemParam)]
+pub struct Surroundings<'w, 's> {
+    soldiers: Query<'w, 's, &'static Transform, With<Soldier>>,
+    bodies: Query<'w, 's, Body<'static>, With<Soldier>>,
+    clock: Res<'w, SimClock>,
+    map: Option<Res<'w, ActiveMap>>,
+}
+
+/// A soldier as a commander sees them (where, still fighting, which side,
+/// how suppressed).
+type Body<'a> = (
+    &'a Transform,
+    &'a LifeState,
+    Option<&'a Side>,
+    Option<&'a Suppression>,
+);
 
 pub fn command_platoons(
     mut commands: Commands,
     mut rng: ResMut<SimRng>,
     mut events: ResMut<SimEvents>,
     mut units: Query<CommandUnit>,
-    soldiers: Query<&Transform, With<Soldier>>,
-    map: Option<Res<ActiveMap>>,
+    around: Surroundings,
 ) {
+    let Surroundings {
+        soldiers,
+        bodies,
+        clock,
+        map,
+    } = around;
     let by_id: HashMap<u32, Entity> = units.iter().map(|u| (u.unit.id, u.entity)).collect();
+    // Everyone still fighting: (where, side, suppression).
+    let fighters: Vec<([f32; 3], Side, f32)> = bodies
+        .iter()
+        .filter(|b| !matches!(b.1, LifeState::Dead | LifeState::Incapacitated))
+        .map(|b| {
+            (
+                b.0.position,
+                b.2.copied().unwrap_or_default(),
+                b.3.map_or(0.0, |s| s.0),
+            )
+        })
+        .collect();
     let mut platoons: Vec<(u32, Entity)> = units
         .iter()
         .filter(|u| *u.controller == Controller::Ai && u.unit.kind == UnitKind::Platoon)
@@ -73,6 +112,12 @@ pub fn command_platoons(
     for (unit_id, e) in platoons {
         let Ok(p) = units.get(e) else { continue };
         let callsign = p.unit.callsign.clone();
+        let side = p.side.copied().unwrap_or_default();
+        let enemies: Vec<([f32; 3], f32)> = fighters
+            .iter()
+            .filter(|f| f.1 != side)
+            .map(|f| (f.0, f.2))
+            .collect();
         let subs = sub_units(&units, &p.members.0);
         let plan = p.plan.cloned();
         let task = *p.task;
@@ -113,6 +158,8 @@ pub fn command_platoons(
             here: here.unwrap_or(kind.point()),
             pos_of: &pos_of,
             stage_of: &stage_of,
+            enemies: &enemies,
+            dt: clock.dt as f32,
         };
 
         // Decide (reading only), then apply.
@@ -172,9 +219,32 @@ struct Ctx<'a> {
     here: [f32; 3],
     pos_of: &'a dyn Fn(u32) -> Option<[f32; 3]>,
     stage_of: &'a dyn Fn(u32) -> Option<TaskStage>,
+    /// Enemy still fighting: where, and how suppressed (0..1).
+    enemies: &'a [([f32; 3], f32)],
+    /// Seconds per tick.
+    dt: f32,
 }
 
 impl Ctx<'_> {
+    /// Enemy still fighting within `radius` of `point`.
+    fn enemies_near(&self, point: [f32; 3], radius: f32) -> Vec<[f32; 3]> {
+        self.enemies
+            .iter()
+            .filter(|e| distance(e.0, point) <= radius)
+            .map(|e| e.0)
+            .collect()
+    }
+    /// Are the enemy round `point` pinned (suppressed enough on average)?
+    /// Nobody there counts as pinned.
+    fn pinned(&self, point: [f32; 3]) -> bool {
+        let near: Vec<f32> = self
+            .enemies
+            .iter()
+            .filter(|e| distance(e.0, point) <= weights::PIN_RADIUS_M)
+            .map(|e| e.1)
+            .collect();
+        near.is_empty() || near.iter().sum::<f32>() / near.len() as f32 >= weights::PINNED
+    }
     /// Every listed sub-unit has stopped: arrived, holding, firing, finished
     /// (or no longer exists).
     fn settled(&self, ids: &[u32]) -> bool {
@@ -283,6 +353,13 @@ fn make_plan(kind: TaskKind, ctx: &Ctx, rng: &mut SimRng) -> (Plan, Vec<(u32, Ta
             )
         }
         TaskKind::Attack { objective } => plan_attack(objective, ctx, rng),
+        TaskKind::Advance { route, facing, .. } => {
+            let mut plan = Plan::new(Playbook::Advance, PlanPhase::Prepare, subs.hq, [0.0, -1.0]);
+            plan.leg = 0;
+            plan.start = ctx.here;
+            let tasks = advance_leg(&mut plan, route, facing, subs);
+            (plan, tasks)
+        }
         TaskKind::Patrol { route, .. } => {
             let mut plan = Plan::new(Playbook::Patrol, PlanPhase::Prepare, subs.hq, [0.0, -1.0]);
             plan.leg = 0;
@@ -312,10 +389,14 @@ fn make_plan(kind: TaskKind, ctx: &Ctx, rng: &mut SimRng) -> (Plan, Vec<(u32, Ta
             }
             (plan, tasks)
         }
-        TaskKind::MoveTo { .. }
-        | TaskKind::SupportByFire { .. }
-        | TaskKind::Perimeter { .. }
-        | TaskKind::Occupy { .. } => {
+        // A move: sections in a wedge round the point, HQ behind; done when
+        // everyone has arrived.
+        TaskKind::MoveTo { position, facing } => {
+            let dir = forward(facing);
+            let plan = Plan::new(Playbook::Direct, PlanPhase::Consolidate, subs.hq, dir);
+            (plan, wedge(position, dir, subs))
+        }
+        TaskKind::SupportByFire { .. } | TaskKind::Perimeter { .. } | TaskKind::Occupy { .. } => {
             let tasks = subs.all().map(|id| (id, kind)).collect();
             (
                 Plan::new(
@@ -337,14 +418,53 @@ fn plan_attack(objective: [f32; 3], ctx: &Ctx, rng: &mut SimRng) -> (Plan, Vec<(
     let range = distance(ctx.here, objective);
     let mut tasks = Vec::new();
 
+    // With the ground known, plan from it: fire to pin the enemy, and an
+    // assault from another direction.
+    if ctx.map.is_some() && subs.sections.len() >= 2 {
+        let options: &[(Playbook, u32)] = if subs.sections.len() >= 3 {
+            &[
+                (Playbook::FlankingAttack, weights::FLANKING_ATTACK),
+                (Playbook::FireBaseAssault, weights::FIRE_BASE_ASSAULT),
+                (Playbook::BoundingAdvance, weights::BOUNDING_ADVANCE),
+            ]
+        } else {
+            &[
+                (Playbook::FireBaseAssault, weights::FIRE_BASE_ASSAULT),
+                (Playbook::BoundingAdvance, weights::BOUNDING_ADVANCE),
+            ]
+        };
+        let playbook = pick(rng, options);
+        if playbook != Playbook::BoundingAdvance {
+            let mut plan = Plan::new(playbook, PlanPhase::Prepare, subs.hq, dir);
+            plan.start = ctx.here;
+            if let Some(tasks) = attack_from_the_ground(&mut plan, objective, ctx, rng) {
+                return (plan, tasks);
+            }
+        }
+    }
+
     // Weighted choice: fire bases and bounding suit long approaches, a direct
     // two-up assault suits short ones. Any of them can happen.
     let options: &[(Playbook, u32)] = if subs.sections.len() < 2 {
         &[(Playbook::TwoUp, 1)]
+    } else if range > tuning::VERY_LONG_ATTACK && subs.sections.len() >= 3 {
+        &[
+            (Playbook::FlankingAttack, 3),
+            (Playbook::FireBaseAssault, 3),
+            (Playbook::BoundingAdvance, 3),
+            (Playbook::TwoUp, 1),
+        ]
     } else if range > tuning::VERY_LONG_ATTACK {
         &[
             (Playbook::FireBaseAssault, 3),
             (Playbook::BoundingAdvance, 3),
+            (Playbook::TwoUp, 1),
+        ]
+    } else if range > tuning::LONG_ATTACK && subs.sections.len() >= 3 {
+        &[
+            (Playbook::FlankingAttack, 3),
+            (Playbook::FireBaseAssault, 3),
+            (Playbook::BoundingAdvance, 2),
             (Playbook::TwoUp, 1),
         ]
     } else if range > tuning::LONG_ATTACK {
@@ -407,6 +527,51 @@ fn plan_attack(objective: [f32; 3], ctx: &Ctx, rng: &mut SimRng) -> (Plan, Vec<(
                 tasks.push((hq, move_to(offset(support, dir, 30.0, 0.0), face)));
             }
         }
+        Playbook::FlankingAttack => {
+            plan.flank = if rng.below(2) == 0 { -1.0 } else { 1.0 };
+            let form_up = flank_form_up(objective, &plan);
+            // The section nearest the flank goes round; the others give fire.
+            let flanker = subs
+                .sections
+                .iter()
+                .map(|id| {
+                    let d = (ctx.pos_of)(*id).map_or(f32::MAX, |p| distance(p, form_up));
+                    (d, *id)
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, id)| id)
+                .expect("at least three sections");
+            plan.assault = vec![flanker];
+            plan.support = subs
+                .sections
+                .iter()
+                .copied()
+                .filter(|id| *id != flanker)
+                .collect();
+            for (i, id) in plan.support.iter().enumerate() {
+                tasks.push((
+                    *id,
+                    TaskKind::SupportByFire {
+                        position: fire_base_position(objective, &plan, i),
+                        target: objective,
+                    },
+                ));
+            }
+            tasks.push((
+                flanker,
+                move_to(form_up, facing(direction(form_up, objective))),
+            ));
+            if let Some(hq) = subs.hq {
+                // Behind the fire bases, where the commander can see both.
+                tasks.push((
+                    hq,
+                    move_to(
+                        offset(objective, dir, tuning::FIRE_BASE_RANGE + 30.0, 0.0),
+                        face,
+                    ),
+                ));
+            }
+        }
         Playbook::BoundingAdvance => {
             let (lead, reserve) = lead_and_reserve(objective, ctx);
             plan.assault = lead;
@@ -449,6 +614,58 @@ fn advance(kind: TaskKind, mut plan: Plan, ctx: &Ctx) -> (Plan, Step) {
     let mut step = Step::default();
     let subs = ctx.subs;
     match (plan.playbook, plan.phase, kind) {
+        // An attack planned from the ground. Fire bases open fire as they
+        // arrive; once they're all firing and the assault has formed up, wait
+        // for the enemy to be pinned (or `PIN_MAX_WAIT_S`), then assault while
+        // the fire shifts beyond the objective.
+        (
+            Playbook::FireBaseAssault | Playbook::FlankingAttack,
+            PlanPhase::Prepare,
+            TaskKind::Attack { objective },
+        ) if !plan.sites.is_empty() => {
+            for (i, id) in plan.support.iter().enumerate() {
+                if (ctx.stage_of)(*id) == Some(TaskStage::Done) {
+                    step.tasks.push((
+                        *id,
+                        TaskKind::SupportByFire {
+                            position: plan.sites[i],
+                            target: plan.targets[i],
+                        },
+                    ));
+                }
+            }
+            let firing = plan
+                .support
+                .iter()
+                .all(|id| matches!((ctx.stage_of)(*id), Some(TaskStage::Firing) | None));
+            if firing && ctx.all_done(&plan.assault) {
+                if ctx.pinned(objective) || plan.waited >= weights::PIN_MAX_WAIT_S {
+                    let n = plan.assault.len();
+                    step.tasks
+                        .extend(plan.assault.iter().enumerate().map(|(i, id)| {
+                            (
+                                *id,
+                                TaskKind::Attack {
+                                    objective: offset(objective, plan.axis, 0.0, spread(i, n)),
+                                },
+                            )
+                        }));
+                    let beyond = offset(objective, plan.axis, -tuning::SHIFT_FIRE_BEYOND, 0.0);
+                    for (i, id) in plan.support.iter().enumerate() {
+                        step.tasks.push((
+                            *id,
+                            TaskKind::SupportByFire {
+                                position: plan.sites[i],
+                                target: beyond,
+                            },
+                        ));
+                    }
+                    plan.phase = PlanPhase::Assault;
+                } else {
+                    plan.waited += ctx.dt;
+                }
+            }
+        }
         // Fire base + assault: go once the fire base is firing and the assault
         // has formed up.
         (Playbook::FireBaseAssault, PlanPhase::Prepare, TaskKind::Attack { objective }) => {
@@ -464,6 +681,48 @@ fn advance(kind: TaskKind, mut plan: Plan, ctx: &Ctx) -> (Plan, Step) {
                         TaskKind::SupportByFire {
                             position: offset(objective, plan.axis, tuning::FIRE_BASE_RANGE, 0.0),
                             target: offset(objective, plan.axis, -tuning::SHIFT_FIRE_BEYOND, 0.0),
+                        },
+                    ));
+                }
+                plan.phase = PlanPhase::Assault;
+            }
+        }
+        // Following a route: next leg when everyone has arrived; done at the end.
+        (Playbook::Advance, _, TaskKind::Advance { route, facing, .. }) => {
+            if ctx.all_done(&subs.all_ids()) {
+                if (plan.leg as usize) + 1 < route.len() {
+                    plan.leg += 1;
+                    step.tasks = advance_leg(&mut plan, route, facing, subs);
+                } else {
+                    step.finished = true;
+                }
+            }
+        }
+        // Flanking: go once both fire bases are firing and the flanking
+        // section has formed up. Fire shifts away from the flank.
+        (Playbook::FlankingAttack, PlanPhase::Prepare, TaskKind::Attack { objective }) => {
+            let fire_bases_ready = plan
+                .support
+                .iter()
+                .all(|id| matches!((ctx.stage_of)(*id), Some(TaskStage::Firing) | None));
+            if fire_bases_ready && ctx.all_done(&plan.assault) {
+                step.tasks = plan
+                    .assault
+                    .iter()
+                    .map(|id| (*id, TaskKind::Attack { objective }))
+                    .collect();
+                let away = offset(
+                    objective,
+                    plan.axis,
+                    -tuning::SHIFT_FIRE_BEYOND,
+                    -plan.flank * tuning::SHIFT_FIRE_BEYOND,
+                );
+                for (i, id) in plan.support.iter().enumerate() {
+                    step.tasks.push((
+                        *id,
+                        TaskKind::SupportByFire {
+                            position: fire_base_position(objective, &plan, i),
+                            target: away,
                         },
                     ));
                 }
@@ -516,6 +775,11 @@ fn advance(kind: TaskKind, mut plan: Plan, ctx: &Ctx) -> (Plan, Step) {
         }
         (Playbook::Withdraw, PlanPhase::Consolidate, _) => {
             if ctx.all_in_position(&subs.all_ids()) {
+                step.finished = true;
+            }
+        }
+        (Playbook::Direct, _, TaskKind::MoveTo { .. }) => {
+            if ctx.all_done(&subs.all_ids()) {
                 step.finished = true;
             }
         }
@@ -788,6 +1052,148 @@ fn wedge(waypoint: [f32; 3], dir: [f32; 2], subs: &SubUnits) -> Vec<(u32, TaskKi
         tasks.push((hq, move_to(offset(waypoint, dir, gap, 0.0), face)));
     }
     tasks
+}
+
+/// Plan an attack from the ground (`tactics`): fire bases where they can see
+/// the enemy, the assault forming up from another direction, everyone moving
+/// there by covered routes. Fills in the plan and returns the sub-units'
+/// tasks; None if the ground offers nothing (then the fixed layout is used).
+fn attack_from_the_ground(
+    plan: &mut Plan,
+    objective: [f32; 3],
+    ctx: &Ctx,
+    rng: &mut SimRng,
+) -> Option<Vec<(u32, TaskKind)>> {
+    let map = ctx.map?;
+    let subs = ctx.subs;
+    let enemies = ctx.enemies_near(objective, weights::PIN_RADIUS_M);
+    let mut watchers = vec![objective];
+    watchers.extend(spread_out(&enemies, objective, weights::MAX_WATCHERS - 1));
+    let mut ground = Ground::new(map, &watchers);
+    let fire_bases = if plan.playbook == Playbook::FlankingAttack {
+        2
+    } else {
+        1
+    };
+    let sites = attack_sites(&ground, objective, ctx.here, &enemies, fire_bases, rng)?;
+
+    // The section nearest each fire base takes it; the rest assault.
+    let mut free = subs.sections.clone();
+    let mut support = Vec::new();
+    for site in &sites.fire_bases {
+        let i = (0..free.len()).min_by(|a, b| {
+            let d = |i: usize| (ctx.pos_of)(free[i]).map_or(f32::MAX, |p| distance(p, *site));
+            d(*a).total_cmp(&d(*b))
+        })?;
+        support.push(free.remove(i));
+    }
+    if free.is_empty() {
+        return None;
+    }
+    plan.axis = direction(sites.form_up, objective);
+    plan.fire_base = support.first().copied();
+    plan.support = support;
+    plan.sites = sites.fire_bases.clone();
+    plan.targets = sites.targets.clone();
+    plan.form_up = Some(sites.form_up);
+    plan.assault = free;
+
+    let mut route_to = |id: u32, to: [f32; 3], face: f32| -> TaskKind {
+        let route = (ctx.pos_of)(id)
+            .and_then(|from| covered_route(&mut ground, from, to))
+            .map_or_else(|| Route::new(&[to]), |(r, _)| r);
+        TaskKind::Advance {
+            route,
+            leg: 0,
+            facing: face,
+        }
+    };
+    let mut tasks = Vec::new();
+    for (i, id) in plan.support.iter().enumerate() {
+        let face = facing(direction(plan.sites[i], plan.targets[i]));
+        tasks.push((*id, route_to(*id, plan.sites[i], face)));
+    }
+    let n = plan.assault.len();
+    let face = facing(plan.axis);
+    for (i, id) in plan.assault.iter().enumerate() {
+        let spot = offset(sites.form_up, plan.axis, 0.0, spread(i, n) * 0.5);
+        tasks.push((*id, route_to(*id, spot, face)));
+    }
+    if let Some(hq) = subs.hq {
+        // Just behind the main fire base, where the commander can see.
+        let fb = plan.sites[0];
+        let back = offset(fb, direction(fb, objective), 25.0, 0.0);
+        tasks.push((hq, route_to(hq, back, facing(direction(fb, objective)))));
+    }
+    Some(tasks)
+}
+
+/// Covered advance: tasks for the current leg (`plan.leg`) of a route.
+/// Sections follow each other in column; at the last waypoint they form a
+/// wedge facing `facing`.
+fn advance_leg(
+    plan: &mut Plan,
+    route: Route,
+    facing: f32,
+    subs: &SubUnits,
+) -> Vec<(u32, TaskKind)> {
+    let leg = plan.leg as usize;
+    let to = route.get(leg);
+    let from = if leg == 0 {
+        plan.start
+    } else {
+        route.get(leg - 1)
+    };
+    if leg + 1 >= route.len() {
+        plan.axis = forward(facing);
+        return wedge(to, plan.axis, subs);
+    }
+    plan.axis = direction(from, to);
+    column(to, plan.axis, subs)
+}
+
+/// Sections one behind another along `dir`, the lead at `waypoint`; the HQ
+/// second.
+fn column(waypoint: [f32; 3], dir: [f32; 2], subs: &SubUnits) -> Vec<(u32, TaskKind)> {
+    let face = facing(dir);
+    let gap = tuning::COLUMN_GAP;
+    let mut order: Vec<u32> = subs.sections.clone();
+    if let Some(hq) = subs.hq {
+        order.insert(order.len().min(1), hq);
+    }
+    order
+        .into_iter()
+        .enumerate()
+        .map(|(i, id)| {
+            (
+                id,
+                move_to(offset(waypoint, dir, i as f32 * gap, 0.0), face),
+            )
+        })
+        .collect()
+}
+
+/// Flanking attack: where fire base `i` (of two) sets up, back along the axis
+/// and spread across it, leaning away from the flank so the fire bases
+/// don't shoot across the flanking section's path.
+fn fire_base_position(objective: [f32; 3], plan: &Plan, i: usize) -> [f32; 3] {
+    let across = if i == 0 { -0.5 } else { 0.5 } * tuning::FIRE_BASE_SPREAD;
+    offset(
+        objective,
+        plan.axis,
+        tuning::FIRE_BASE_RANGE,
+        across - plan.flank * tuning::FIRE_BASE_SPREAD * 0.5,
+    )
+}
+
+/// Flanking attack: where the flanking section forms up, out to the side.
+fn flank_form_up(objective: [f32; 3], plan: &Plan) -> [f32; 3] {
+    offset(
+        objective,
+        plan.axis,
+        tuning::FLANK_FORM_UP_BACK,
+        plan.flank * tuning::FLANK_FORM_UP_SIDE,
+    )
 }
 
 /// Objective taken: sections hold round it facing onward, HQ just behind.

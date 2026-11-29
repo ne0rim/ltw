@@ -7,6 +7,8 @@ extends Node3D
 ##   Ctrl+M     = selected units move to the point under the crosshair
 ##   Ctrl+F     = selected units fire at the point under the crosshair
 ##   Hold Q     = command wheel (see CommandWheel)
+##   Shift      = held while giving any order: queue it after the units'
+##                current orders instead of replacing them
 
 signal selection_changed(unit_ids: PackedInt32Array)
 signal order_given(order: String, unit_ids: PackedInt32Array, target: Vector3)
@@ -67,15 +69,35 @@ func toggle_unit(unit_id: int) -> void:
 
 
 func order_move() -> void:
-	order_move_to(aim_point(), player.global_rotation.y)
+	order_move_to(aim_point(), player.global_rotation.y, queueing())
 
 
-## Order the selected units to move to `target`, forming up facing `facing` (yaw).
-func order_move_to(target: Vector3, facing: float) -> void:
-	if not _check_selection():
+## Order the selected units to move to `target`, forming up facing `facing`
+## (yaw): now, or `after` their current orders.
+func order_move_to(target: Vector3, facing: float, after := false) -> void:
+	if not _check_selection("move"):
 		return
-	sim.order_move(selected, target, facing)
-	_order_feedback("move", target)
+	sim.order_move(selected, target, facing, after)
+	_order_feedback("move", target, after)
+
+
+## Is the player asking to queue (Shift held)?
+static func queueing() -> bool:
+	return Input.is_key_pressed(KEY_SHIFT)
+
+
+## The selected units that can take an order (`Order::name`, e.g. "fire"),
+## and the names of those that can't.
+func split_by_order(order: String) -> Array:
+	var can := PackedInt32Array()
+	var cannot := PackedStringArray()
+	for u in platoon.units:
+		if selected.has(u.id):
+			if (u.get("orders", PackedStringArray()) as PackedStringArray).has(order):
+				can.append(u.id)
+			else:
+				cannot.append(u.name)
+	return [can, cannot]
 
 
 ## Select just this unit (or nothing, with -1).
@@ -86,27 +108,29 @@ func select_only(unit_id: int) -> void:
 
 
 func order_fire() -> void:
-	order_fire_at_point(aim_point())
+	order_fire_at_point(aim_point(), queueing())
 
 
-## Order the selected units to fire one magazine each at `target`.
-func order_fire_at_point(target: Vector3) -> void:
-	if not _check_selection():
+## Order the selected units to fire one magazine each at `target`: now, or
+## `after` their current orders.
+func order_fire_at_point(target: Vector3, after := false) -> void:
+	if not _check_selection("fire"):
 		return
-	sim.order_fire_at(selected, target)
-	_order_feedback("fire", target)
+	sim.order_fire_at(selected, target, after)
+	_order_feedback("fire", target, after)
 
 
-## Change the selected units' formation, e.g. ("arrowhead", "open").
-func order_formation(shape: String, spacing: String) -> void:
-	if not _check_selection():
+## Change the selected units' formation, e.g. ("arrowhead", "open"): now, or
+## `after` their current orders.
+func order_formation(shape: String, spacing: String, after := false) -> void:
+	if not _check_selection("formation"):
 		return
-	sim.order_formation(selected, shape, spacing)
+	sim.order_formation(selected, shape, spacing, after)
 	var calls := PackedStringArray()
 	for u in platoon.units:
 		if selected.has(u.id):
 			calls.append(u.callsign)
-	last_message = "FORMATION %s → %s, %s" % [" ".join(calls),
+	last_message = "%sFORMATION %s → %s, %s" % ["QUEUED " if after else "", " ".join(calls),
 		shape.replace("_", " "), spacing]
 	order_given.emit("formation", selected, Vector3.ZERO)
 
@@ -136,21 +160,31 @@ func selection_text() -> String:
 	return ", ".join(names)
 
 
-func _check_selection() -> bool:
+## Something is selected, and at least one of the selected units can take
+## `order` (the sim refuses it for the rest).
+func _check_selection(order: String) -> bool:
 	if selected.is_empty():
 		last_message = "No unit selected (Ctrl+1-4)"
+		return false
+	var split := split_by_order(order)
+	if (split[0] as PackedInt32Array).is_empty():
+		last_message = "%s can't take a %s order" % [", ".join(split[1]), order]
 		return false
 	return true
 
 
-func _order_feedback(order: String, target: Vector3) -> void:
+func _order_feedback(order: String, target: Vector3, after := false) -> void:
+	var split := split_by_order(order)
 	var calls := PackedStringArray()
 	for u in platoon.units:
-		if selected.has(u.id):
+		if (split[0] as PackedInt32Array).has(u.id):
 			calls.append(u.callsign)
 	var dist := player.global_position.distance_to(target)
-	last_message = "%s %s → %.0f m" % [order.to_upper(), " ".join(calls), dist]
-	_spawn_marker(order, target, " ".join(calls))
+	last_message = "%s%s %s → %.0f m" % ["QUEUED " if after else "", order.to_upper(),
+		" ".join(calls), dist]
+	if not (split[1] as PackedStringArray).is_empty():
+		last_message += " (not %s)" % ", ".join(split[1])
+	_spawn_marker(order + (" (queued)" if after else ""), target, " ".join(calls))
 	order_given.emit(order, selected, target)
 
 
@@ -163,14 +197,14 @@ func _spawn_marker(order: String, target: Vector3, calls: String) -> void:
 	cyl.height = 2.5
 	var mat := StandardMaterial3D.new()
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.albedo_color = Color(0.05, 0.05, 0.05) if order == "move" else Color(1.0, 1.0, 1.0)
+	mat.albedo_color = Color(0.05, 0.05, 0.05) if order.begins_with("move") else Color(1.0, 1.0, 1.0)
 	cyl.material = mat
 	pole.mesh = cyl
 	pole.position.y = 1.25
 	m.add_child(pole)
 	var ring := MeshInstance3D.new()
 	var torus := TorusMesh.new()
-	torus.inner_radius = 1.6 if order == "move" else 2.6
+	torus.inner_radius = 1.6 if order.begins_with("move") else 2.6
 	torus.outer_radius = torus.inner_radius + 0.25
 	torus.material = mat
 	ring.mesh = torus

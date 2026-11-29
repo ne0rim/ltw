@@ -387,17 +387,38 @@ mod tests {
         let mut sim = Sim::new(SimConfig::default());
         let red = sim.spawn_ai_platoon(Side::Red, "Enemy", "E1", [0.0, 0.0, 0.0], 0.0);
         sim.step();
-        // The HQ fires straight through the rifle sections in front of it.
-        let hq = sim
-            .units()
-            .into_iter()
-            .find(|u| u.parent_id == Some(red) && u.name == "Platoon HQ")
-            .unwrap()
-            .id;
+        // One rifle section fires straight through another, 25 m past it.
+        let units = sim.units();
+        let section = |name: &str| {
+            units
+                .iter()
+                .find(|u| u.parent_id == Some(red) && u.name == name)
+                .unwrap()
+                .clone()
+        };
+        let centre = |sim: &mut Sim, unit: u32| {
+            let pts: Vec<[f32; 3]> = sim
+                .soldiers()
+                .into_iter()
+                .filter(|s| s.unit_id == unit)
+                .map(|s| s.position)
+                .collect();
+            let n = pts.len() as f32;
+            pts.iter()
+                .fold([0.0; 3], |a, p| [a[0] + p[0] / n, 0.0, a[2] + p[2] / n])
+        };
+        let (shooter, friends) = (section("1 Section").id, section("2 Section").id);
+        let (from, through) = (centre(&mut sim, shooter), centre(&mut sim, friends));
+        let (dx, dz) = (through[0] - from[0], through[2] - from[2]);
+        let len = (dx * dx + dz * dz).sqrt();
         sim.queue_order(
-            &[hq],
+            &[shooter],
             Order::FireAt {
-                target: [0.0, 0.0, -25.0],
+                target: [
+                    through[0] + dx / len * 25.0,
+                    0.0,
+                    through[2] + dz / len * 25.0,
+                ],
             },
             Issuer::Ai,
         );

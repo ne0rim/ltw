@@ -180,7 +180,9 @@ func _set_weapon(weapon_id: String) -> void:
 	_weapon_anim = null
 	_muzzle = null
 	if WEAPON_SCENES.has(weapon_id):
-		_weapon = _body.hold(WEAPON_SCENES[weapon_id])
+		# Merged into one mesh: a full rifle model is 80 meshes, and there are
+		# dozens of soldiers. (No moving parts, so no firing animation.)
+		_weapon = _body.hold(MergedModel.of(WEAPON_SCENES[weapon_id]))
 		var anims := _weapon.find_children("*", "AnimationPlayer", true, false)
 		_weapon_anim = anims[0] if anims.size() > 0 else null
 		_muzzle = _weapon.find_child("socket_muzzle", true, false)

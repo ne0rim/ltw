@@ -43,8 +43,12 @@ extends Node3D
 @export var chunk_m: float = 64.0
 ## Chunks are drawn using every n-th height sample (4 at 0.5 m = 2 m detail).
 @export var far_step: int = 4
-## Chunks this close to the player are drawn at full detail (m)...
-@export var detail_radius_m: float = 160.0
+## Chunks this close to the focus are drawn at full detail (m)...
+@export var detail_radius_m: float = 80.0
+## ...chunks this close at `mid_step` detail (m)...
+@export var mid_radius_m: float = 250.0
+## ...using every n-th sample (2 at 0.5 m = 1 m detail). Further out: `far_step`.
+@export var mid_step: int = 2
 ## ...and go back to coarse once this much further away (m).
 @export var detail_keep_margin_m: float = 40.0
 ## Check again after the player has moved this far (m).
@@ -69,12 +73,18 @@ var _regen_queued := false
 # Chunked terrain from the map (see load_map).
 var _source: Object  # SimBridge in the game, MapFile in the editor
 var _focus: Node3D
+
+
+## Stream full-detail chunks around another node (e.g. the dev camera).
+func set_focus(focus: Node3D) -> void:
+	_focus = focus
 var _lo := 0.0
 var _hi := 1.0
 var _chunk_cells := 128
 var _chunks_per_side := 0
 var _far := {}   # Vector2i -> MeshInstance3D (coarse, every chunk)
-var _near := {}  # Vector2i -> MeshInstance3D (full detail, near the focus)
+var _near := {}  # Vector2i -> MeshInstance3D (finer than far: mid or full detail)
+var _level := {}  # Vector2i -> 0 far, 1 mid, 2 full detail
 var _detail_checked_at := Vector3.INF
 ## True once the terrain comes from the map (the core's data): no noise
 ## generation, no regeneration when settings change.
@@ -117,9 +127,10 @@ func _editor_map_id() -> String:
 ## Show a map's terrain. `source` is the running game's SimBridge or, in the
 ## editor, a MapFile (both answer get_terrain / get_terrain_chunk). The map is cut into
 ## square chunks. Every chunk is drawn coarsely (every `far_step`-th sample);
-## chunks within `detail_radius_m` of `focus` (the player) are swapped for
-## full detail, and swapped back once more than `detail_radius_m +
-## detail_keep_margin_m` away. Collision is full detail everywhere.
+## chunks within `mid_radius_m` of `focus` (the player) are swapped for
+## `mid_step` detail and those within `detail_radius_m` for full detail; each
+## swaps back once `detail_keep_margin_m` further away. Collision is full
+## detail everywhere.
 ## Returns false if the map has no terrain.
 func load_map(source: Object, focus: Node3D) -> bool:
 	var t: Dictionary = source.get_terrain()
@@ -156,7 +167,7 @@ func load_map(source: Object, focus: Node3D) -> bool:
 ## How many chunks are drawn at full detail right now (for tests and the dev
 ## panel).
 func detail_chunk_count() -> int:
-	return _near.size()
+	return _level.values().count(2)
 
 
 func _process(_delta: float) -> void:
@@ -164,7 +175,8 @@ func _process(_delta: float) -> void:
 		_update_detail()
 
 
-## Swap chunks near the focus to full detail, and far ones back to coarse.
+## Give each chunk the detail its distance from the focus calls for: full
+## close in, `mid_step` further out, coarse beyond.
 func _update_detail() -> void:
 	if not _focus:
 		return
@@ -173,14 +185,29 @@ func _update_detail() -> void:
 	for cz in _chunks_per_side:
 		for cx in _chunks_per_side:
 			var key := Vector2i(cx, cz)
-			var d := _chunk_distance(key, here)
-			if d <= detail_radius_m and not _near.has(key):
-				_near[key] = _make_chunk(key, 1)
-				_far[key].visible = false
-			elif d > detail_radius_m + detail_keep_margin_m and _near.has(key):
+			var now: int = _level.get(key, 0)
+			var want := _wanted_level(_chunk_distance(key, here), now)
+			if want == now:
+				continue
+			if _near.has(key):
 				_near[key].queue_free()
 				_near.erase(key)
-				_far[key].visible = true
+			if want > 0:
+				_near[key] = _make_chunk(key, 1 if want == 2 else mid_step)
+			_far[key].visible = want == 0
+			_level[key] = want
+
+
+## 2 full detail, 1 mid, 0 far, for a chunk `d` metres away that is at
+## `now`. A chunk keeps its detail until `detail_keep_margin_m` past the
+## edge, so chunks on a boundary don't flip back and forth.
+func _wanted_level(d: float, now: int) -> int:
+	var m := detail_keep_margin_m
+	if d <= detail_radius_m or (now == 2 and d <= detail_radius_m + m):
+		return 2
+	if d <= mid_radius_m or (now >= 1 and d <= mid_radius_m + m):
+		return 1
+	return 0
 
 
 ## Ground distance from a point to the nearest edge of a chunk (0 inside it).
@@ -207,7 +234,7 @@ func _make_chunk(key: Vector2i, step: int) -> MeshInstance3D:
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	var mi := MeshInstance3D.new()
-	mi.name = "Chunk_%d_%d_%s" % [key.x, key.y, "near" if step == 1 else "far"]
+	mi.name = "Chunk_%d_%d_step%d" % [key.x, key.y, step]
 	mi.mesh = mesh
 	mi.material_override = _terrain_material()
 	add_child(mi, false, Node.INTERNAL_MODE_FRONT)
@@ -223,6 +250,7 @@ func _clear_chunks() -> void:
 		mi.queue_free()
 	_far.clear()
 	_near.clear()
+	_level.clear()
 
 
 func _terrain_material() -> ShaderMaterial:

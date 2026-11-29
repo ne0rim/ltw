@@ -42,7 +42,7 @@ use std::sync::Arc;
 use bevy_ecs::resource::Resource;
 use serde::{Deserialize, Serialize};
 
-use crate::components::{Controller, Side, TaskKind};
+use crate::components::{Controller, Mission, Side, TaskKind};
 
 pub use index::ObjectIndex;
 pub use objects::{MapObject, ObjectKind};
@@ -142,9 +142,12 @@ pub struct ForceDef {
     pub position: [f32; 3],
     /// Compass heading the force faces (0 = north, clockwise).
     pub facing_deg: f32,
-    /// What it starts doing. None = idle.
+    /// What it starts doing. None = idle. (A mission, if given, overrides it.)
     #[serde(default)]
     pub task: Option<TaskKind>,
+    /// Objectives to complete, in order (see `Mission`).
+    #[serde(default)]
+    pub mission: Option<Mission>,
 }
 
 impl ForceDef {

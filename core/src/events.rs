@@ -36,6 +36,27 @@ pub enum SimEvent {
         callsign: String,
         task: &'static str,
     },
+    /// A unit started the next objective of its mission.
+    ObjectiveStarted {
+        unit_id: u32,
+        callsign: String,
+        objective: String,
+    },
+    /// A unit finished an objective of its mission.
+    ObjectiveComplete {
+        unit_id: u32,
+        callsign: String,
+        objective: String,
+    },
+    /// A unit finished every objective of its mission.
+    MissionComplete {
+        unit_id: u32,
+        callsign: String,
+        mission: String,
+    },
+    /// Command of the player's platoon changed hands: to the AI (dev mode)
+    /// or back to the player.
+    CommandHandedOver { unit_id: u32, to_ai: bool },
     /// A commander chose how to carry out their task.
     PlanMade {
         unit_id: u32,
@@ -55,6 +76,14 @@ pub enum SimEvent {
         unit_id: u32,
         callsign: String,
         order: &'static str,
+    },
+    /// A unit put an order in its queue, to start when the ones ahead of it
+    /// are done. `place` is 1 for next, 2 after that...
+    OrderQueued {
+        unit_id: u32,
+        callsign: String,
+        order: &'static str,
+        place: u32,
     },
     /// Every soldier of a unit reached their place after a move order.
     UnitInPosition { unit_id: u32, callsign: String },

@@ -16,10 +16,10 @@ use bevy_ecs::world::World;
 
 use crate::components::{
     Activity, CommissionedOfficer, Controller, CurrentOrder, FireControl, FireTeam, Formation,
-    Gait, Health, Inventory, Issuer, Leader, LifeState, Members, MoveGoal, Order, ParentUnit, Plan,
-    PlanPhase, Playbook, PlayerControlled, PlayerReport, Rank, Role, Side, Soldier, SquadMember,
-    Stance, Suppression, Task, TaskKind, TaskStage, Transform, Unit, UnitKind, Velocity, Veterancy,
-    WeaponState, swap_magazine,
+    Gait, Health, Inventory, Issuer, Leader, LifeState, Members, Mission, MoveGoal, Order,
+    OrderQueue, ParentUnit, Plan, PlanPhase, Playbook, PlayerBody, PlayerControlled, PlayerReport,
+    Rank, Role, Side, Soldier, SquadMember, Stance, Suppression, Task, TaskKind, TaskStage,
+    Transform, Unit, UnitKind, Velocity, Veterancy, WeaponState, swap_magazine,
 };
 use crate::entities::platoon::PlatoonSpec;
 use crate::entities::soldier::Loadout;
@@ -32,7 +32,7 @@ use crate::save::{self, SaveError, SaveGame};
 use crate::systems::combat::{Aim, PendingShots, ShotRequest};
 use crate::systems::{
     self,
-    orders::{OrderRequest, PendingOrders},
+    orders::{OrderRequest, PendingOrders, When},
 };
 
 /// Default values for the ticker. Change these to change the starting
@@ -152,6 +152,7 @@ impl Sim {
         let mut schedule = Schedule::default();
         schedule.add_systems(
             (
+                systems::command::run_missions,
                 systems::command::command_platoons,
                 systems::command::command_sections,
                 systems::orders::apply_orders,
@@ -164,6 +165,7 @@ impl Sim {
                 systems::orders::report_fire_complete,
                 systems::orders::report_in_position,
                 systems::player::watch_player_movement,
+                systems::orders::start_queued_orders,
             )
                 .chain(),
         );
@@ -327,7 +329,12 @@ impl Sim {
                 commander: force.led_by_player.then_some(self.player),
             };
             let unit_id = self.spawn_platoon_with(spec, force.position, force.yaw());
-            if let Some(task) = force.task {
+            if let Some(mission) = &force.mission {
+                // The mission system starts its first objective next tick.
+                if let Err(why) = self.assign_mission(unit_id, mission.clone()) {
+                    eprintln!("mission for {} ignored: {why}", force.name);
+                }
+            } else if let Some(task) = force.task {
                 self.assign_task(unit_id, task);
             }
         }
@@ -365,6 +372,128 @@ impl Sim {
         true
     }
 
+    /// A unit's mission, if it has one.
+    pub fn mission(&mut self, unit_id: u32) -> Option<Mission> {
+        let e = self.unit_entity(unit_id)?;
+        self.world.get::<Mission>(e).cloned()
+    }
+
+    /// Give a unit a mission (replacing any it had). Its first objective
+    /// starts next tick.
+    pub fn assign_mission(&mut self, unit_id: u32, mission: Mission) -> Result<(), String> {
+        mission.validate()?;
+        let e = self
+            .unit_entity(unit_id)
+            .ok_or_else(|| format!("no unit {unit_id}"))?;
+        self.world.entity_mut(e).insert(mission);
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- dev mode: who commands
+
+    /// The platoon the player leads (the parent of the player's section).
+    pub fn player_platoon(&self) -> Option<Entity> {
+        let squad = self.world.get::<SquadMember>(self.player)?.squad;
+        let parent = self.world.get::<ParentUnit>(squad).map_or(squad, |p| p.0);
+        Some(parent)
+    }
+
+    /// True while the AI commands the player's platoon (and drives the
+    /// player's body).
+    pub fn ai_in_command(&self) -> bool {
+        self.world.get::<PlayerControlled>(self.player).is_none()
+    }
+
+    /// Hand the player's platoon to the AI to finish the current objective:
+    /// the platoon and every unit in it become AI-controlled, and the
+    /// player's own soldier becomes an AI soldier (the client stops moving it
+    /// and follows the sim instead). The current objective restarts with a
+    /// fresh plan made from where everyone is now.
+    pub fn hand_over_to_ai(&mut self) {
+        let Some(platoon) = self.player_platoon() else {
+            return;
+        };
+        if self.ai_in_command() {
+            return;
+        }
+        let units = self.unit_tree(platoon);
+        for e in &units {
+            let mut u = self.world.entity_mut(*e);
+            u.insert(Controller::Ai);
+            u.remove::<Plan>();
+            if *e != platoon {
+                u.insert(Task::default());
+            }
+        }
+        let mut p = self.world.entity_mut(platoon);
+        if let Some(mut mission) = p.get_mut::<Mission>() {
+            mission.restart_active();
+        } else if let Some(mut task) = p.get_mut::<Task>() {
+            // No mission: carry on with the task (if any) from the start.
+            if let Some((kind, _)) = task.0 {
+                *task = Task::new(kind);
+            }
+        }
+        self.world
+            .entity_mut(self.player)
+            .remove::<PlayerControlled>();
+        self.report_hand_over(platoon, true);
+    }
+
+    /// Take command back from the AI: the player's platoon and its units are
+    /// the player's again, standing where they are. The mission keeps its
+    /// progress; the current objective stays the player's objective.
+    pub fn take_command(&mut self) {
+        let Some(platoon) = self.player_platoon() else {
+            return;
+        };
+        if !self.ai_in_command() {
+            return;
+        }
+        for e in self.unit_tree(platoon) {
+            let mut u = self.world.entity_mut(e);
+            u.insert(Controller::Player);
+            u.remove::<Plan>();
+            if e != platoon {
+                u.insert(Task::default());
+            }
+        }
+        let mut me = self.world.entity_mut(self.player);
+        me.insert(PlayerControlled);
+        if let Some(mut goal) = me.get_mut::<MoveGoal>() {
+            goal.0 = None;
+        }
+        if let Some(mut fire) = me.get_mut::<FireControl>() {
+            fire.target = None;
+        }
+        me.insert((Activity::Idle, Velocity::default(), Gait::Still));
+        self.report_hand_over(platoon, false);
+    }
+
+    fn report_hand_over(&mut self, platoon: Entity, to_ai: bool) {
+        let unit_id = self.world.get::<Unit>(platoon).map_or(0, |u| u.id);
+        self.world
+            .resource_mut::<SimEvents>()
+            .push(SimEvent::CommandHandedOver { unit_id, to_ai });
+    }
+
+    /// A unit and every unit below it, top first.
+    fn unit_tree(&self, top: Entity) -> Vec<Entity> {
+        let mut out = vec![top];
+        let mut i = 0;
+        while i < out.len() {
+            if let Some(m) = self.world.get::<Members>(out[i]) {
+                for e in &m.0 {
+                    if self.world.get::<Unit>(*e).is_some() {
+                        out.push(*e);
+                    }
+                }
+            }
+            i += 1;
+        }
+        out
+    }
+
     pub fn unit_entity(&mut self, unit_id: u32) -> Option<Entity> {
         let mut q = self.world.query::<(Entity, &Unit)>();
         q.iter(&self.world)
@@ -391,7 +520,7 @@ impl Sim {
             &LifeState,
             &Inventory,
             Has<CommissionedOfficer>,
-            Has<PlayerControlled>,
+            Has<PlayerBody>,
             Option<&Activity>,
             Option<&FireControl>,
             (Option<&Side>, Option<&Veterancy>, Option<&Suppression>),
@@ -492,26 +621,30 @@ impl Sim {
                 Option<&Task>,
                 Option<&Plan>,
                 Option<&Formation>,
+                Option<&OrderQueue>,
             ),
         )>();
         let rows: Vec<_> = q
             .iter(&self.world)
-            .map(|(u, m, l, p, o, (side, ctrl, task, plan, formation))| {
-                (
-                    u.clone(),
-                    m.0.clone(),
-                    l.0,
-                    p.map(|p| p.0),
-                    o.copied().unwrap_or_default(),
+            .map(
+                |(u, m, l, p, o, (side, ctrl, task, plan, formation, queue))| {
                     (
-                        side.copied().unwrap_or_default(),
-                        ctrl.copied().unwrap_or_default(),
-                        task.copied().unwrap_or_default(),
-                        plan.cloned(),
-                        formation.copied().unwrap_or_default(),
-                    ),
-                )
-            })
+                        u.clone(),
+                        m.0.clone(),
+                        l.0,
+                        p.map(|p| p.0),
+                        o.copied().unwrap_or_default(),
+                        (
+                            side.copied().unwrap_or_default(),
+                            ctrl.copied().unwrap_or_default(),
+                            task.copied().unwrap_or_default(),
+                            plan.cloned(),
+                            formation.copied().unwrap_or_default(),
+                            queue.map_or_else(Vec::new, |q| q.0.clone()),
+                        ),
+                    )
+                },
+            )
             .collect();
         let world = &self.world;
         let soldier_id = |e: Entity| world.get::<Soldier>(e).map(|s| s.id);
@@ -525,7 +658,7 @@ impl Sim {
                     leader,
                     parent,
                     current,
-                    (side, controller, task, plan, formation),
+                    (side, controller, task, plan, formation, queue),
                 )| UnitInfo {
                     id: u.id,
                     side,
@@ -534,7 +667,17 @@ impl Sim {
                     task_stage: task.stage(),
                     playbook: plan.as_ref().map(|p| p.playbook),
                     plan_phase: plan.as_ref().map(|p| p.phase),
+                    route: match task.kind() {
+                        Some(TaskKind::Advance { route, leg, .. }) => {
+                            route.points().iter().skip(leg as usize).copied().collect()
+                        }
+                        _ => Vec::new(),
+                    },
+                    fire_bases: plan.as_ref().map_or_else(Vec::new, |p| p.sites.clone()),
+                    form_up: plan.as_ref().and_then(|p| p.form_up),
                     formation,
+                    queue,
+                    orders: u.kind.orders(),
                     kind: u.kind,
                     name: u.name,
                     callsign: u.callsign,
@@ -719,8 +862,20 @@ impl Sim {
     }
 
     /// Queue an order from any source. It is checked against each unit's
-    /// controller when applied.
+    /// controller (and kind) when applied, and replaces what they're doing.
     pub fn queue_order(&mut self, unit_ids: &[u32], order: Order, issuer: Issuer) {
+        self.give_order(unit_ids, order, issuer, When::Now);
+    }
+
+    /// The player gives an order: now (replacing the current order and the
+    /// queue), or `after` everything the units already have (Shift).
+    pub fn player_order(&mut self, unit_ids: &[u32], order: Order, after: bool) {
+        let when = if after { When::Queued } else { When::Now };
+        self.give_order(unit_ids, order, Issuer::Player, when);
+    }
+
+    /// An order from anyone, starting `when`. Applied next tick.
+    pub fn give_order(&mut self, unit_ids: &[u32], order: Order, issuer: Issuer, when: When) {
         self.world
             .resource_mut::<PendingOrders>()
             .0
@@ -728,6 +883,7 @@ impl Sim {
                 units: unit_ids.to_vec(),
                 order,
                 issuer,
+                when,
             });
     }
 
@@ -763,8 +919,11 @@ impl Sim {
 
     fn run_tick(&mut self, tick_seconds: f64) {
         if let Some(r) = self.pending_player.take() {
+            // Ignored while the AI is driving the player's body (dev mode).
             let mut e = self.world.entity_mut(self.player);
-            e.insert((r.transform, r.velocity, r.stance, r.gait));
+            if e.contains::<PlayerControlled>() {
+                e.insert((r.transform, r.velocity, r.stance, r.gait));
+            }
         }
         {
             let mut clock = self.world.resource_mut::<SimClock>();
@@ -824,8 +983,18 @@ pub struct UnitInfo {
     /// How its commander is carrying the task out (AI units with sub-units).
     pub playbook: Option<Playbook>,
     pub plan_phase: Option<PlanPhase>,
+    /// The waypoints still to walk, if the unit is following a route.
+    pub route: Vec<[f32; 3]>,
+    /// Fire base positions and assault form-up its commander chose from the
+    /// ground (attacks).
+    pub fire_bases: Vec<[f32; 3]>,
+    pub form_up: Option<[f32; 3]>,
     /// The formation the unit moves in.
     pub formation: Formation,
+    /// Orders waiting until the current one is done, in order.
+    pub queue: Vec<Order>,
+    /// The orders this kind of unit can be given (`Order::name`s).
+    pub orders: &'static [&'static str],
     pub kind: UnitKind,
     pub name: String,
     pub callsign: String,
@@ -892,10 +1061,14 @@ mod tests {
     };
     use std::f32::consts::PI;
 
-    use crate::components::Formation;
+    use crate::components::{
+        Area, Controller, Formation, Mission, MissionKind, ObjectiveKind, ObjectiveState, Plan,
+        Soldier,
+    };
     use crate::components::{Issuer, Order, PlanPhase, Playbook, Side, TaskKind, TaskStage};
     use crate::events::SimEvent;
     use crate::formation::{FormationShape, Spacing};
+    use bevy_ecs::entity::Entity;
 
     use super::{Sim, SimConfig};
 
@@ -1789,6 +1962,554 @@ mod tests {
                 shape: FormationShape::Spearhead,
                 spacing: Spacing::Close
             }
+        );
+    }
+
+    fn objective_states(sim: &mut Sim, unit: u32) -> Vec<ObjectiveState> {
+        sim.mission(unit)
+            .unwrap()
+            .objectives
+            .iter()
+            .map(|o| o.state)
+            .collect()
+    }
+
+    fn my_platoon(sim: &mut Sim) -> u32 {
+        sim.units()
+            .into_iter()
+            .find(|u| u.side == Side::Blue && u.kind == UnitKind::Platoon)
+            .unwrap()
+            .id
+    }
+
+    fn attack_area(z: f32) -> Mission {
+        Mission::new(
+            "Assault and capture the copse",
+            MissionKind::AttackArea {
+                area: Area {
+                    name: "the copse".into(),
+                    centre: [0.0, 0.0, z],
+                    radius: 40.0,
+                },
+            },
+        )
+    }
+
+    fn names_of(events: &[SimEvent], started: bool) -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                SimEvent::ObjectiveStarted { objective, .. } if started => Some(objective.clone()),
+                SimEvent::ObjectiveComplete { objective, .. } if !started => {
+                    Some(objective.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_attack_approaches_clears_and_captures() {
+        let mut sim = sim_at(30.0);
+        let p = sim.spawn_ai_platoon(Side::Blue, "Ally", "21", [0.0, 0.0, 0.0], 0.0);
+        sim.assign_mission(p, attack_area(-400.0)).unwrap();
+        let events = run_seconds(&mut sim, 300.0);
+        let m = sim.mission(p).unwrap();
+        let kinds: Vec<&str> = m.objectives.iter().map(|o| o.kind.name()).collect();
+        assert_eq!(kinds, ["approach", "clear", "capture"]);
+        // The form-up point is on the ring 240 m out, toward where we came from.
+        let ObjectiveKind::Approach { position, .. } = m.objectives[0].kind else {
+            panic!("no approach")
+        };
+        assert!((position[2] - -160.0).abs() < 1.0, "{position:?}");
+        // Nobody holds the copse, so it is clear at once; the commander walks
+        // in to capture it.
+        assert_eq!(
+            names_of(&events, false),
+            [
+                "Move to the form-up point",
+                "Clear the copse of enemy",
+                "Capture the copse"
+            ]
+        );
+        assert!(events.iter().any(|e| matches!(e, SimEvent::MissionComplete { mission, .. } if mission == "Assault and capture the copse")));
+        let u = sim.units().into_iter().find(|u| u.id == p).unwrap();
+        assert!(matches!(u.task, Some(TaskKind::Defend { .. })));
+    }
+
+    #[test]
+    fn clearing_waits_until_the_enemy_in_the_area_are_down() {
+        let mut sim = sim_at(30.0);
+        let p = sim.spawn_ai_platoon(Side::Blue, "Ally", "21", [0.0, 0.0, 0.0], 0.0);
+        sim.assign_mission(p, attack_area(-400.0)).unwrap();
+        sim.spawn_ai_platoon(Side::Red, "Enemy", "E1", [0.0, 0.0, -400.0], PI);
+        let mut events = Vec::new();
+        for _ in 0..200 {
+            events.extend(run_seconds(&mut sim, 1.0));
+            if names_of(&events, true)
+                .iter()
+                .any(|n| n.starts_with("Clear"))
+            {
+                break;
+            }
+        }
+        events.extend(run_seconds(&mut sim, 10.0));
+        assert_eq!(
+            sim.mission(p).unwrap().current().unwrap().id,
+            "clear",
+            "cleared with the enemy still there"
+        );
+        // Every enemy goes down: the area is clear.
+        let reds: Vec<Entity> = sim
+            .world_mut()
+            .query::<(Entity, &Side, &Soldier)>()
+            .iter(sim.world())
+            .filter(|(_, side, _)| **side == Side::Red)
+            .map(|(e, _, _)| e)
+            .collect();
+        for e in reds {
+            sim.world_mut().entity_mut(e).insert(LifeState::Dead);
+        }
+        let events = run_seconds(&mut sim, 1.0);
+        assert!(names_of(&events, false).contains(&"Clear the copse of enemy".to_string()));
+    }
+
+    #[test]
+    fn a_defence_occupies_then_holds() {
+        let mut sim = sim_at(30.0);
+        let p = sim.spawn_ai_platoon(Side::Blue, "Ally", "21", [0.0, 0.0, 0.0], 0.0);
+        let mission = Mission::new(
+            "Hold the crossroads",
+            MissionKind::DefendArea {
+                area: Area {
+                    name: "the crossroads".into(),
+                    centre: [0.0, 0.0, -100.0],
+                    radius: 50.0,
+                },
+                facing: 0.0,
+            },
+        );
+        sim.assign_mission(p, mission).unwrap();
+        let events = run_seconds(&mut sim, 150.0);
+        assert_eq!(names_of(&events, false), ["Occupy the crossroads"]);
+        let m = sim.mission(p).unwrap();
+        assert_eq!(m.current().unwrap().id, "hold");
+        assert!(!m.is_complete());
+        // Holding kept the same defence (no second plan).
+        let plans = events
+            .iter()
+            .filter(|e| matches!(e, SimEvent::PlanMade { unit_id, .. } if *unit_id == p))
+            .count();
+        assert_eq!(plans, 1);
+    }
+
+    #[test]
+    fn hill_map_gives_each_side_an_area_mission() {
+        let mut sim = sim_at(30.0);
+        sim.start_map("hill").unwrap();
+        let p = my_platoon(&mut sim);
+        run_seconds(&mut sim, 1.0);
+        let m = sim.mission(p).unwrap();
+        assert_eq!(m.briefing, "Assault and capture the hilltop");
+        assert_eq!(m.current().unwrap().id, "approach");
+        // The player commands, so the approach waits for them. The way there
+        // is a covered route.
+        let u = sim.units().into_iter().find(|u| u.id == p).unwrap();
+        assert!(matches!(u.task, Some(TaskKind::Advance { .. })));
+        assert_eq!(u.controller, Controller::Player);
+        let red = sim
+            .units()
+            .into_iter()
+            .find(|u| u.side == Side::Red && u.kind == UnitKind::Platoon)
+            .unwrap();
+        let rm = sim.mission(red.id).unwrap();
+        assert!(matches!(rm.kind, MissionKind::DefendArea { .. }));
+        assert_eq!(rm.current().unwrap().id, "occupy");
+    }
+
+    #[test]
+    fn a_full_platoon_sometimes_attacks_with_two_fire_bases_and_a_flank() {
+        let mut seen = false;
+        for seed in 0..40 {
+            let mut sim = sim_at(30.0);
+            sim.world_mut()
+                .insert_resource(crate::rng::SimRng::new(seed));
+            let p = sim.spawn_ai_platoon(Side::Red, "Enemy", "E1", [0.0, 0.0, -300.0], PI);
+            sim.assign_task(
+                p,
+                TaskKind::Attack {
+                    objective: [0.0; 3],
+                },
+            );
+            run_seconds(&mut sim, 1.0);
+            let u = sim.units().into_iter().find(|u| u.id == p).unwrap();
+            if u.playbook != Some(Playbook::FlankingAttack) {
+                continue;
+            }
+            seen = true;
+            // Two sections support by fire; one moves out to the flank.
+            let tasks: Vec<TaskKind> = sim
+                .units()
+                .into_iter()
+                .filter(|s| s.parent_id == Some(p) && s.kind == UnitKind::RifleSection)
+                .filter_map(|s| s.task)
+                .collect();
+            let support = tasks
+                .iter()
+                .filter(|t| matches!(t, TaskKind::SupportByFire { .. }))
+                .count();
+            assert_eq!(support, 2, "{tasks:?}");
+            let flank = tasks
+                .iter()
+                .find_map(|t| match t {
+                    TaskKind::MoveTo { position, .. } => Some(*position),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(flank[0].abs() > 100.0, "not out on a flank: {flank:?}");
+            break;
+        }
+        assert!(seen, "no seed chose a flanking attack");
+    }
+
+    #[test]
+    fn ai_takes_over_the_players_platoon_and_hands_it_back() {
+        let mut sim = sim_at(30.0);
+        sim.start_map("hill").unwrap();
+        let p = my_platoon(&mut sim);
+        run_seconds(&mut sim, 1.0);
+        let start = sim.player_state().transform.position;
+
+        sim.hand_over_to_ai();
+        assert!(sim.ai_in_command());
+        let mine: Vec<_> = sim
+            .units()
+            .into_iter()
+            .filter(|u| u.side == Side::Blue)
+            .collect();
+        assert!(mine.iter().all(|u| u.controller == Controller::Ai));
+
+        // The AI walks the platoon, the player's body included, to the
+        // form-up point, then starts the assault. Client reports are ignored.
+        let mut events = Vec::new();
+        for _ in 0..(400 * 30) {
+            sim.report_player(PlayerReport {
+                transform: Transform {
+                    position: start,
+                    yaw: 0.0,
+                },
+                ..Default::default()
+            });
+            sim.step();
+            events.extend(sim.drain_events());
+            if events
+                .iter()
+                .any(|e| matches!(e, SimEvent::ObjectiveStarted { objective, .. } if objective == "Clear the hilltop of enemy"))
+            {
+                break;
+            }
+        }
+        use ObjectiveState::{Active, Done, Pending};
+        assert_eq!(objective_states(&mut sim, p), vec![Done, Active, Pending]);
+        let moved = sim.player_state().transform.position;
+        let d = ((moved[0] - start[0]).powi(2) + (moved[2] - start[2]).powi(2)).sqrt();
+        assert!(d > 100.0, "the commander only moved {d:.0} m");
+
+        sim.take_command();
+        assert!(!sim.ai_in_command());
+        let mine: Vec<_> = sim
+            .units()
+            .into_iter()
+            .filter(|u| u.side == Side::Blue)
+            .collect();
+        assert!(mine.iter().all(|u| u.controller == Controller::Player));
+        // The mission keeps its progress, and the player's reports count again.
+        assert_eq!(objective_states(&mut sim, p), vec![Done, Active, Pending]);
+        sim.report_player(PlayerReport {
+            transform: Transform {
+                position: [1.0, 2.0, 3.0],
+                yaw: 0.0,
+            },
+            ..Default::default()
+        });
+        sim.step();
+        assert_eq!(sim.player_state().transform.position, [1.0, 2.0, 3.0]);
+        let me = sim.soldiers().into_iter().find(|s| s.is_player).unwrap();
+        assert_eq!(me.activity, Activity::Idle);
+    }
+
+    #[test]
+    fn mission_progress_is_saved() {
+        let mut sim = sim_at(30.0);
+        sim.start_map("hill").unwrap();
+        let p = my_platoon(&mut sim);
+        run_seconds(&mut sim, 1.0);
+        let json = serde_json::to_string(&sim.to_save()).unwrap();
+        let back: crate::save::SaveGame = serde_json::from_str(&json).unwrap();
+        let mut loaded = Sim::from_save(sim.config, &back);
+        assert_eq!(loaded.mission(p), sim.mission(p));
+        assert_eq!(
+            loaded
+                .soldiers()
+                .into_iter()
+                .filter(|s| s.is_player)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn on_real_ground_the_ai_pins_the_enemy_before_assaulting_from_another_side() {
+        let mut found = false;
+        for seed in 0..12 {
+            let mut sim = sim_at(30.0);
+            sim.start_map("hill").unwrap();
+            sim.world_mut()
+                .insert_resource(crate::rng::SimRng::new(seed));
+            let summit = sim
+                .map()
+                .unwrap()
+                .forces
+                .iter()
+                .find(|f| f.side == Side::Red)
+                .unwrap()
+                .position;
+            // A second blue platoon 300 m down the slope, told to attack.
+            let start = [summit[0] - 212.0, 0.0, summit[2] + 212.0];
+            let p = sim.spawn_ai_platoon(Side::Blue, "Ally", "21", start, PI / 4.0);
+            sim.assign_task(p, TaskKind::Attack { objective: summit });
+            sim.step();
+            let e = sim.unit_entity(p).unwrap();
+            let plan = sim.world().get::<Plan>(e).unwrap().clone();
+            if plan.playbook != Playbook::FlankingAttack {
+                continue;
+            }
+            found = true;
+            // Fire bases and an assault, all planned from the ground. (Hemmed
+            // into the map's corner, it may manage only one fire base.)
+            assert!(!plan.sites.is_empty() && plan.sites.len() == plan.support.len());
+            assert_eq!(plan.support.len() + plan.assault.len(), 3);
+            let form_up = plan.form_up.unwrap();
+            let from_fire = |site: [f32; 3]| {
+                let a = (site[0] - summit[0]).atan2(-(site[2] - summit[2]));
+                let b = (form_up[0] - summit[0]).atan2(-(form_up[2] - summit[2]));
+                let d = (a - b).rem_euclid(2.0 * PI);
+                d.min(2.0 * PI - d).to_degrees()
+            };
+            for site in &plan.sites {
+                assert!(
+                    from_fire(*site) >= 59.0,
+                    "assault too close to the fire: {} deg, sites {:?} form-up {form_up:?}",
+                    from_fire(*site),
+                    plan.sites
+                );
+            }
+            // Everyone moves by covered routes.
+            let sections: Vec<_> = sim
+                .units()
+                .into_iter()
+                .filter(|u| u.parent_id == Some(p) && u.kind == UnitKind::RifleSection)
+                .collect();
+            assert!(
+                sections
+                    .iter()
+                    .all(|u| matches!(u.task, Some(TaskKind::Advance { .. })))
+            );
+
+            // The fire bases shoot before the assault goes in.
+            let support_men: Vec<u32> = sim
+                .soldiers()
+                .into_iter()
+                .filter(|s| plan.support.contains(&s.unit_id))
+                .map(|s| s.id)
+                .collect();
+            let mut shots_before = 0;
+            let mut assaulted = false;
+            for _ in 0..600 {
+                for ev in run_seconds(&mut sim, 1.0) {
+                    if let SimEvent::ShotFired { soldier_id, .. } = ev
+                        && support_men.contains(&soldier_id)
+                    {
+                        shots_before += 1;
+                    }
+                }
+                let u = sim.units().into_iter().find(|u| u.id == p).unwrap();
+                if u.plan_phase == Some(PlanPhase::Assault) {
+                    assaulted = true;
+                    break;
+                }
+            }
+            assert!(assaulted, "the assault never went in");
+            assert!(shots_before > 0, "assaulted without covering fire");
+            break;
+        }
+        assert!(found, "no seed chose a flanking attack");
+    }
+
+    #[test]
+    fn shift_orders_wait_their_turn() {
+        let mut sim = sim_at(30.0);
+        sim.spawn_platoon([0.0, 0.0, 0.0], 0.0);
+        let s1 = unit_id(&mut sim, "1 Section");
+        let first = [0.0, 0.0, -40.0];
+        let second = [40.0, 0.0, -40.0];
+        sim.player_order(
+            &[s1],
+            Order::MoveTo {
+                target: first,
+                facing: 0.0,
+            },
+            true, // nothing to wait for: starts now
+        );
+        run_seconds(&mut sim, 0.5);
+        sim.player_order(
+            &[s1],
+            Order::MoveTo {
+                target: second,
+                facing: 0.0,
+            },
+            true,
+        );
+        sim.player_order(
+            &[s1],
+            Order::FireAt {
+                target: [40.0, 0.0, -300.0],
+            },
+            true,
+        );
+        let events = run_seconds(&mut sim, 0.5);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            SimEvent::OrderQueued {
+                place: 2,
+                order: "fire",
+                ..
+            }
+        )));
+        let u = sim.units().into_iter().find(|u| u.id == s1).unwrap();
+        assert_eq!(u.order.unwrap().target(), first);
+        assert_eq!(u.queue.len(), 2);
+
+        // First move, then the second, then the fire mission.
+        let mut seen: Vec<(&str, [f32; 3])> = Vec::new();
+        for _ in 0..120 {
+            run_seconds(&mut sim, 1.0);
+            let u = sim.units().into_iter().find(|u| u.id == s1).unwrap();
+            if let Some(o) = u.order
+                && seen.last() != Some(&(o.name(), o.target()))
+            {
+                seen.push((o.name(), o.target()));
+            }
+            if seen.len() == 3 {
+                break;
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                ("move", first),
+                ("move", second),
+                ("fire", [40.0, 0.0, -300.0])
+            ]
+        );
+        let u = sim.units().into_iter().find(|u| u.id == s1).unwrap();
+        assert!(u.queue.is_empty());
+    }
+
+    #[test]
+    fn an_order_without_shift_replaces_the_queue() {
+        let mut sim = sim_at(30.0);
+        sim.spawn_platoon([0.0, 0.0, 0.0], 0.0);
+        let s1 = unit_id(&mut sim, "1 Section");
+        let walk = |z: f32| Order::MoveTo {
+            target: [0.0, 0.0, z],
+            facing: 0.0,
+        };
+        sim.player_order(&[s1], walk(-100.0), false);
+        run_seconds(&mut sim, 0.5);
+        sim.player_order(&[s1], walk(-200.0), true);
+        sim.player_order(&[s1], walk(-300.0), true);
+        run_seconds(&mut sim, 0.5);
+        assert_eq!(
+            sim.units()
+                .into_iter()
+                .find(|u| u.id == s1)
+                .unwrap()
+                .queue
+                .len(),
+            2
+        );
+        sim.player_order(&[s1], walk(-50.0), false);
+        run_seconds(&mut sim, 0.5);
+        let u = sim.units().into_iter().find(|u| u.id == s1).unwrap();
+        assert!(u.queue.is_empty());
+        assert_eq!(u.order, Some(walk(-50.0)));
+    }
+
+    #[test]
+    fn units_only_take_the_orders_their_kind_allows() {
+        let mut sim = sim_at(30.0);
+        sim.spawn_platoon([0.0, 0.0, 0.0], 0.0);
+        let hq = unit_id(&mut sim, "Platoon HQ");
+        let s1 = unit_id(&mut sim, "1 Section");
+        let units = sim.units();
+        let info = |id: u32| units.iter().find(|u| u.id == id).unwrap().clone();
+        assert!(!info(hq).orders.contains(&"fire"));
+        assert!(info(s1).orders.contains(&"fire"));
+        // The HQ is told to fire: refused (no acknowledgement, no mission).
+        sim.player_order(
+            &[hq, s1],
+            Order::FireAt {
+                target: [0.0, 0.0, -200.0],
+            },
+            false,
+        );
+        let events = run_seconds(&mut sim, 0.5);
+        let acked: Vec<u32> = events
+            .iter()
+            .filter_map(|e| match e {
+                SimEvent::OrderAcknowledged { unit_id, .. } => Some(*unit_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(acked, vec![s1]);
+        assert_eq!(
+            sim.units().into_iter().find(|u| u.id == hq).unwrap().order,
+            None
+        );
+    }
+
+    #[test]
+    fn queued_orders_are_saved() {
+        let mut sim = sim_at(30.0);
+        sim.spawn_platoon([0.0, 0.0, 0.0], 0.0);
+        let s2 = unit_id(&mut sim, "2 Section");
+        sim.player_order(
+            &[s2],
+            Order::MoveTo {
+                target: [0.0, 0.0, -200.0],
+                facing: 0.0,
+            },
+            false,
+        );
+        run_seconds(&mut sim, 0.5);
+        sim.player_order(
+            &[s2],
+            Order::FireAt {
+                target: [0.0, 0.0, -400.0],
+            },
+            true,
+        );
+        run_seconds(&mut sim, 0.5);
+        let json = serde_json::to_string(&sim.to_save()).unwrap();
+        let back: crate::save::SaveGame = serde_json::from_str(&json).unwrap();
+        let mut loaded = Sim::from_save(sim.config, &back);
+        let u = loaded.units().into_iter().find(|u| u.id == s2).unwrap();
+        assert_eq!(
+            u.queue,
+            vec![Order::FireAt {
+                target: [0.0, 0.0, -400.0]
+            }]
         );
     }
 

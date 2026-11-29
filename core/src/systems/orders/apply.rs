@@ -4,12 +4,24 @@ use bevy_ecs::entity::Entity;
 use bevy_ecs::resource::Resource;
 use bevy_ecs::system::{Query, ResMut};
 
-use crate::components::{Formation, Issuer, Order, UnitKind, WeaponState};
+use crate::components::{Controller, Formation, Issuer, MAX_QUEUED, Order, WeaponState};
 use crate::events::{SimEvent, SimEvents};
 use crate::rng::SimRng;
 
 use super::queries::{AiSoldiers, OrderedUnit};
 use super::{fire_at, move_to};
+
+/// When an order should start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum When {
+    /// Now: replaces the current order and clears the queue.
+    #[default]
+    Now,
+    /// After the current order and anything already queued (Shift).
+    Queued,
+    /// Now, as the next order from the unit's own queue (keeps the rest).
+    FromQueue,
+}
 
 /// An order for some units, and who gave it.
 #[derive(Debug, Clone)]
@@ -17,6 +29,7 @@ pub struct OrderRequest {
     pub units: Vec<u32>,
     pub order: Order,
     pub issuer: Issuer,
+    pub when: When,
 }
 
 /// Orders waiting to be applied (from the client, the AI or a script).
@@ -47,6 +60,7 @@ pub fn apply_orders(
         units: unit_ids,
         order,
         issuer,
+        when,
     } in std::mem::take(&mut pending.0)
     {
         // Orders go to sections and HQs (not the platoon itself), and only
@@ -56,7 +70,7 @@ pub fn apply_orders(
             .iter()
             .filter(|u| {
                 unit_ids.contains(&u.unit.id)
-                    && u.unit.kind != UnitKind::Platoon
+                    && u.unit.kind.accepts(order.name())
                     && issuer.may_command(*u.controller)
             })
             .map(|u| Recipient {
@@ -67,6 +81,37 @@ pub fn apply_orders(
                 formation: *u.formation,
             })
             .collect();
+        if recipients.is_empty() {
+            continue;
+        }
+
+        // Queued: units already busy (or with orders waiting) take it later;
+        // idle ones start it now. An order for now clears the queue.
+        let mut now = Vec::new();
+        for r in recipients {
+            let Ok(mut u) = units.get_mut(r.entity) else {
+                continue;
+            };
+            let busy = u.current.order.is_some() || !u.queue.0.is_empty();
+            match when {
+                When::Queued if busy => {
+                    if u.queue.0.len() < MAX_QUEUED {
+                        u.queue.0.push(order);
+                        events.push(SimEvent::OrderQueued {
+                            unit_id: r.id,
+                            callsign: r.callsign.clone(),
+                            order: order.name(),
+                            place: u.queue.0.len() as u32,
+                        });
+                    }
+                    continue;
+                }
+                When::Now => u.queue.0.clear(),
+                When::Queued | When::FromQueue => {}
+            }
+            now.push(r);
+        }
+        let recipients = now;
         if recipients.is_empty() {
             continue;
         }
@@ -166,6 +211,34 @@ fn set_formation(
             unit_id: r.id,
             callsign: r.callsign.clone(),
             order: "formation",
+        });
+    }
+}
+
+/// A unit whose order is done starts the next one in its queue (applied next
+/// tick, like any order), given by whoever controls it.
+pub fn start_queued_orders(mut pending: ResMut<PendingOrders>, mut units: Query<OrderedUnit>) {
+    let mut ready: Vec<(u32, Order, Issuer)> = Vec::new();
+    for mut u in &mut units {
+        if u.current.order.is_some() || u.queue.0.is_empty() {
+            continue;
+        }
+        let order = u.queue.0.remove(0);
+        let issuer = match *u.controller {
+            Controller::Player => Issuer::Player,
+            Controller::Ai => Issuer::Ai,
+            Controller::Script => Issuer::Script,
+        };
+        ready.push((u.unit.id, order, issuer));
+    }
+    // In unit order, so runs are the same every time.
+    ready.sort_by_key(|r| r.0);
+    for (id, order, issuer) in ready {
+        pending.0.push(OrderRequest {
+            units: vec![id],
+            order,
+            issuer,
+            when: When::FromQueue,
         });
     }
 }

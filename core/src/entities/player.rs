@@ -7,13 +7,14 @@ use bevy_ecs::bundle::Bundle;
 use bevy_ecs::entity::Entity;
 use bevy_ecs::world::World;
 
-use crate::components::PlayerControlled;
+use crate::components::{PlayerBody, PlayerControlled};
 
 use super::soldier::BodyBundle;
 
 #[derive(Bundle, Default)]
 pub struct PlayerBundle {
     pub player: PlayerControlled,
+    pub body_marker: PlayerBody,
     pub body: BodyBundle,
 }
 

@@ -23,6 +23,22 @@ impl UnitKind {
             Self::RifleSection => "rifle_section",
         }
     }
+
+    /// The orders this kind of unit can be given (`Order::name`s). Orders
+    /// of any other kind are refused, whoever gives them. A platoon takes
+    /// none itself: its sections and HQ are ordered.
+    pub fn orders(self) -> &'static [&'static str] {
+        match self {
+            Self::Platoon => &[],
+            // The HQ commands: it moves and forms up, but isn't a fire unit.
+            Self::PlatoonHeadquarters => &["move", "formation", "perimeter", "line"],
+            Self::RifleSection => &["move", "fire", "formation", "perimeter", "line"],
+        }
+    }
+
+    pub fn accepts(self, order: &str) -> bool {
+        self.orders().contains(&order)
+    }
 }
 
 /// A platoon or squad.

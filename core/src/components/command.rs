@@ -98,6 +98,14 @@ pub enum TaskKind {
         #[serde(default)]
         leg: u8,
     },
+    /// Follow a route (usually a covered one) waypoint by waypoint, then stop
+    /// facing `facing`. `leg` is the waypoint being walked to.
+    Advance {
+        route: Route,
+        #[serde(default)]
+        leg: u8,
+        facing: f32,
+    },
     /// Fall back to `position`, then defend it facing `facing` (toward the
     /// threat).
     Withdraw { position: [f32; 3], facing: f32 },
@@ -175,6 +183,7 @@ impl TaskKind {
             Self::Hold { .. } => "hold",
             Self::Perimeter { .. } => "perimeter",
             Self::Patrol { .. } => "patrol",
+            Self::Advance { .. } => "advance",
             Self::Withdraw { .. } => "withdraw",
             Self::Occupy { .. } => "occupy",
         }
@@ -190,6 +199,7 @@ impl TaskKind {
             | Self::Withdraw { position, .. } => position,
             Self::Perimeter { centre, .. } => centre,
             Self::Patrol { route, leg } => route.get(leg as usize),
+            Self::Advance { route, .. } => route.get(route.len().saturating_sub(1)),
             Self::Occupy { from, to, .. } => super::orders::midpoint(from, to),
         }
     }
@@ -275,6 +285,10 @@ pub enum Playbook {
     /// Two sections leapfrog toward the objective, one moving while the other
     /// watches, then assault together.
     BoundingAdvance,
+    /// Two sections set up fire bases at different spots and suppress the
+    /// objective while the third works round to a flank and assaults; the
+    /// fire bases then shift their fire away from it.
+    FlankingAttack,
     // Defend
     /// Sections spread across a frontage, facing the threat. (Saved as
     /// "Defend" from before there were other defences.)
@@ -293,6 +307,8 @@ pub enum Playbook {
     Withdraw,
     /// Every sub-unit is simply given the same task.
     Direct,
+    /// Follow a route leg by leg in column, forming up at the end.
+    Advance,
 }
 
 impl Playbook {
@@ -301,6 +317,7 @@ impl Playbook {
             Self::FireBaseAssault => "fire base + assault",
             Self::TwoUp => "two up",
             Self::BoundingAdvance => "bounding advance",
+            Self::FlankingAttack => "flanking attack",
             Self::Defend => "linear defence",
             Self::AllRoundDefence => "all-round defence",
             Self::PreparedDefence => "prepared defence",
@@ -308,6 +325,7 @@ impl Playbook {
             Self::Patrol => "patrol",
             Self::Withdraw => "withdraw",
             Self::Direct => "direct",
+            Self::Advance => "covered advance",
         }
     }
 }
@@ -321,6 +339,16 @@ pub enum PlanPhase {
     Assault,
     /// Objective taken: sub-units hold around it.
     Consolidate,
+}
+
+impl PlanPhase {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Prepare => "prepare",
+            Self::Assault => "assault",
+            Self::Consolidate => "consolidate",
+        }
+    }
 }
 
 /// A commander's plan for their unit's task: which sub-unit does what. Sub-units
@@ -349,6 +377,24 @@ pub struct Plan {
     /// Waypoint the unit is heading for (patrols).
     #[serde(default)]
     pub leg: u32,
+    /// Sub-units giving covering fire (flanking attack's fire bases).
+    #[serde(default)]
+    pub support: Vec<u32>,
+    /// Which side the flank goes in on: -1 left, +1 right (flanking attack).
+    #[serde(default)]
+    pub flank: f32,
+    /// Fire base positions chosen from the ground (in `support` order), and
+    /// what each shoots at. Empty for plans made without a map.
+    #[serde(default)]
+    pub sites: Vec<[f32; 3]>,
+    #[serde(default)]
+    pub targets: Vec<[f32; 3]>,
+    /// Where the assault forms up (plans made from the ground).
+    #[serde(default)]
+    pub form_up: Option<[f32; 3]>,
+    /// Seconds spent waiting for the enemy to be pinned.
+    #[serde(default)]
+    pub waited: f32,
 }
 
 impl Plan {
@@ -366,6 +412,12 @@ impl Plan {
             progress: 0.0,
             last_bounder: None,
             leg: 0,
+            support: Vec::new(),
+            flank: 0.0,
+            sites: Vec::new(),
+            targets: Vec::new(),
+            form_up: None,
+            waited: 0.0,
         }
     }
 }

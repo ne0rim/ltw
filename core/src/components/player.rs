@@ -12,6 +12,12 @@ use super::transform::{Transform, Velocity};
 #[derive(Component, Debug, Clone, Copy, Default)]
 pub struct PlayerControlled;
 
+/// Marks the player's own soldier, whoever is driving it. Normally it also has
+/// `PlayerControlled`; while the AI is in command (dev mode) it doesn't, and
+/// the AI moves it like any other soldier.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct PlayerBody;
+
 /// Everything the client reports about the player in one update.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PlayerReport {

@@ -3,7 +3,7 @@
 use bevy_ecs::bundle::Bundle;
 
 use crate::components::{
-    Controller, CurrentOrder, Formation, Leader, Members, Side, Task, Unit, UnitKind,
+    Controller, CurrentOrder, Formation, Leader, Members, OrderQueue, Side, Task, Unit, UnitKind,
 };
 
 /// A unit with no members, no leader, no orders and no task yet. Set `side`
@@ -19,6 +19,7 @@ pub struct UnitBundle {
     pub controller: Controller,
     pub task: Task,
     pub formation: Formation,
+    pub queue: OrderQueue,
 }
 
 impl UnitBundle {
@@ -37,6 +38,7 @@ impl UnitBundle {
             controller: Controller::default(),
             task: Task::default(),
             formation: Formation::default(),
+            queue: OrderQueue::default(),
         }
     }
 }

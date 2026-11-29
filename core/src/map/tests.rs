@@ -3,7 +3,7 @@
 
 use std::f32::consts::{FRAC_1_SQRT_2, PI};
 
-use crate::components::{Controller, LifeState, Playbook, Side, Stance, TaskKind, TaskStage};
+use crate::components::{Controller, LifeState, MissionKind, Playbook, Side, Stance, TaskStage};
 use crate::data;
 use crate::events::SimEvent;
 use crate::sim::{Sim, SimConfig};
@@ -61,7 +61,14 @@ fn forces_start_at_the_foot_and_on_the_top() {
     let red = map.forces.iter().find(|f| f.side == Side::Red).unwrap();
     assert!(blue.led_by_player && blue.controller == Controller::Player);
     assert_eq!(red.controller, Controller::Ai);
-    assert!(matches!(red.task, Some(TaskKind::Defend { .. })));
+    assert!(matches!(
+        red.mission.as_ref().map(|m| &m.kind),
+        Some(MissionKind::DefendArea { .. })
+    ));
+    assert!(matches!(
+        blue.mission.as_ref().map(|m| &m.kind),
+        Some(MissionKind::AttackArea { .. })
+    ));
     // Blue at the foot in the far corner, Red on the top: ~1 km apart (beyond
     // the 750 m sight limit) and ~100 m higher.
     let d = flat(blue.position, red.position);
@@ -226,6 +233,7 @@ fn a_force_with_no_task_is_idle() {
     let mut def = data::map("hill").unwrap();
     for f in &mut def.forces {
         f.task = None;
+        f.mission = None;
     }
     let mut sim = Sim::new(SimConfig::default());
     sim.start_map_def(def);
