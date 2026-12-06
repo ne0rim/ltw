@@ -6,13 +6,26 @@ Weapons and the first-person arms are generated from code, then hand-edited in B
 |---|---|---|
 | `build_m16a2.py` | `m16a2` | weapons |
 | `build_fp_arms.py` | `fp_arms` | characters |
+| `build_base_human_soldier.py` | `base_soldier` | characters |
 | `build_base_body.py` | `base_body` | characters |
 | `build_trousers_woodland.py` | `trousers_woodland` | characters |
 | `build_boots_combat.py` | `boots_combat` | characters |
 | `build_shirt_woodland.py` | `shirt_woodland` | characters |
 | `build_soldier_rig.py` | `soldier_rig` | characters |
 
+Shared helpers (not run on their own):
+
+- `ar15_kit.py`: builds an AR-15 family rifle (M16, C7, M4...) from a spec,
+  plus the save and export helpers every build script uses.
+- `character_kit.py`: fitting and skinning helpers for clothing and gear.
+- `export_weapon.py`: exports a hand-edited `.blend` to `.glb` (what
+  `export-weapon.ps1` runs).
+
 ## Rigged body and modular clothing
+
+`build_base_human_soldier.py` makes `base_soldier.blend`, the unrigged 1.8 m
+human, from Blender's CC0 base mesh bundle (see
+`art-source/characters/base_human_source/README.md`). Run it first.
 
 `build_base_body.py` rigs the 1.8 m base human (from `base_soldier.blend`) with
 the armature `Rig`. Bone names follow Godot's `SkeletonProfileHumanoid`

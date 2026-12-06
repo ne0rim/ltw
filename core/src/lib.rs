@@ -7,10 +7,14 @@
 //! - `data`        : game content loaded from `core/data/*.json`
 //! - `sim`         : the fixed-tick simulation and its public API
 //! - `events`      : messages back to the client
+//! - `event_log`   : buffered log of sim events, repeats collapsed
 //! - `formation`   : formation shapes and where each member stands (pure maths)
-//! - `map`         : map definitions (forces, start positions) and the active map
+//! - `map`         : map definitions (terrain, objects, forces, start positions)
+//!   and the active map
 //! - `rng`         : seeded random numbers
 //! - `save`        : save files (world <-> plain data)
+//! - `tactics`     : reading the ground: cover, enemy sight, covered routes,
+//!   fire base and assault sites
 
 pub mod ballistics;
 pub mod components;

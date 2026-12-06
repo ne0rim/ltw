@@ -1,8 +1,12 @@
 @tool
 class_name Terrain
 extends Node3D
-## Generates a grayscale, mountainous test terrain with matching collision.
-## Every setting is exported. Change it in the Inspector and press Regenerate.
+## The ground: the map's terrain from the Rust core, drawn in chunks with more
+## detail near `focus`, with matching collision. In the game main.gd calls
+## `load_map` with the SimBridge; in the editor it reads the same map through
+## a MapFile. If no map is available, it falls back to a noise-generated test
+## terrain: the Size and Shape settings below are only for that fallback
+## (change them in the Inspector and press Regenerate).
 
 @export_group("Size")
 ## Width and depth of the terrain, in metres.

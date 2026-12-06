@@ -1,4 +1,4 @@
-//! Systems: the logic that runs every tick, in the order set up in `Sim::new`.
+//! Systems: the logic that runs every tick, in the order set up in `Sim::with_world`.
 //!
 //! - `combat` : resolve every shot (hits, kills, suppression)
 //! - `command`: AI commanders turn tasks into sub-unit tasks and orders

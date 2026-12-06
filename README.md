@@ -1,23 +1,186 @@
+# Lead the Way
+
+A first-person infantry and command game. You are an officer in a Canadian
+rifle platoon: you fight in first person, and you command your sections from
+the field with keys, a command wheel or the tactical map. You can also hand
+the platoon to the AI. The enemy is commanded by the same AI, with the same
+orders.
+
+The game has two halves:
+
+- **`core/`**: the simulation, in pure Rust (bevy_ecs). Soldiers, units,
+  orders, AI command, tactics, ballistics, maps and saves. It never depends
+  on Godot.
+- **`client/`**: the Godot project. It draws and plays what the sim says.
+  The one exception is the player's own body: Godot moves it and reports it
+  to the sim each frame.
+
+They are joined by **`godot-extension/`**, a Rust GDExtension that wraps the
+sim in a `SimBridge` node.
+
+## Getting started
+
+You need [Rust](https://rustup.rs) (edition 2024), Godot 4.5 or newer, and
+[Git LFS](https://git-lfs.com). Models, textures, map heights and all JSON
+(game data and maps) are stored in LFS. Without it they arrive as small
+pointer files, and neither the core nor the game will build.
+
+```powershell
+git lfs install
+git lfs pull
+.\build.ps1
 ```
-ltw-prototype/
-  core/                   # Pure Rust simulation (no Godot dependency)
-    entities/components   # Components representing objects in the game
-    schemas               # Base resource types: WeaponData, SoldierData...
-    systems               # Combat, morale, veterancy, perception, logistics
-    ai/                   # Drills, HTN planner, generate-and-score, queries
-    save/                 # Save/load: serialize world, versioning + migrations, JSON (debug) / binary (release)
-  godot-extension/        # Rust ↔ Godot bridge (builds the .dll)
-    sim_bridge            # New game, tick, save/load/list saves
-    commands / state_out / events / data_api / conversions / debug
-  godot-client/           # Godot project: everything the player sees and hears
-    assets/               # Exported, game-ready files
-      models/ textures/ audio/ animations/ ui/
-      maps/               # Per map: terrain chunks, heightmaps, vegetation
-    scenes/               # Base Scenes & inherited scenes HUD, tactical map, menus
-    presentation/         # Godot resources for art, linked to data/ by ID
-    generated/            # Build output from tools/ (baked tactical data)
-    lt_way.gdextension    # Points Godot to the debug/release .dll
-  data/                   #values for weapons, ammo, roles, veterancy, missions
-  art-source/             # .blend, World Machine projects, raw audio/textures
-  tools/                  # Rust CLI: data validation, tactical bake, ID checks
+
+`build.ps1` runs the core tests, builds the extension DLL (debug by default),
+and on the first run imports the project into Godot so the editor knows the
+extension's classes. Then open `client\project.godot` and press Run (F5).
+
+- `.\build.ps1 -Release` builds the optimised DLL.
+- `.\build.ps1 -SkipTests` skips the core tests.
+- Set `LTW_GODOT` to the Godot console `.exe` if the script can't find Godot.
+- If the build says the DLL is in use, close Godot or the running game first.
+
+Core tests on their own:
+
+```powershell
+cargo test --manifest-path core\Cargo.toml
 ```
+
+## Repository layout
+
+```
+ltw/
+  core/                     Simulation (Rust, no Godot)
+    src/
+      sim.rs                Fixed-tick sim (30 Hz) and its public API
+      components/           ECS data, one file per area (combat, command,
+                            mission, orders, organisation, weapon, ...)
+      entities/             What each entity is made of, and spawning
+                            (player, soldier, weapon, unit, platoon)
+      systems/              Per-tick logic
+        command/            AI commanders: missions, platoon and section plans
+        orders/             Apply, move, fire, reload, report in position
+        combat.rs           Resolve shots: hits, kills, suppression
+        engage.rs           Fire modes: spot the enemy and fire on your own
+        player.rs           Watch the player-controlled soldier
+        terrain.rs          Keep soldiers on the ground
+      tactics/              Reading the ground: cover, enemy sight, covered
+                            routes, fire base and assault sites
+      map/                  Map definitions, terrain heights, objects, index
+      ballistics.rs         Accuracy, bullet paths, hit tests
+      formation.rs          Formation shapes and member positions
+      save.rs               Save files (world <-> plain data, JSON)
+      event_log.rs          Buffered sim event log with repeats collapsed
+      data.rs               Loads the JSON in core/data (embedded at build)
+      rng.rs                Seeded random numbers
+      bin/mapgen.rs         Map generator (developer tool)
+    data/
+      weapons.json          Weapon stats
+      veterancy.json        Veterancy levels
+      surnames.json         Soldier names
+      maps/hill/            The training map: map.json + heights.bin (LFS)
+  godot-extension/          Rust <-> Godot bridge (builds ltw_godot.dll)
+    src/
+      sim_bridge.rs         SimBridge node: owns the sim, ticks it, exposes
+                            orders, state, events, save/load to GDScript
+      map_file.rs           MapFile: reads a map without a sim (for the editor)
+      map_dicts.rs          Map data as Godot Dictionaries / packed arrays
+      terrain_mesh.rs       Builds terrain chunk meshes in Rust
+  client/                   Godot project (everything you see and hear)
+    scenes/                 main, player, props, ui (HUD, crosshair, tac map)
+    scripts/                All GDScript, flat, kept apart from scenes
+    shaders/                Terrain and tactical map shaders
+    assets/models/          Exported .glb models (characters, weapons)
+    presentation/           Godot resources for how things look and handle
+                            (e.g. weapons/m16a2.tres)
+    lt_way.gdextension      Points Godot at the debug / release DLL
+  art-source/               Source art
+    scripts/blender/        Python that builds models in Blender (see its README)
+    scripts/export-weapon.ps1  Export a hand-edited .blend to the game
+    characters/ weapons/ textures/   .blend files and generated textures
+  build.ps1                 Test + build everything for Godot
+```
+
+## How it fits together
+
+**The tick.** `Sim::update` collects real frame time and runs whole ticks of
+1/30 s (at most 8 per frame, so a long freeze can't snowball). Each tick runs
+these systems in order:
+
+```
+run_missions -> command_platoons -> command_sections      (AI decides)
+apply_orders -> move_soldiers -> keep_on_ground           (orders, movement)
+engage -> reload_weapons -> fire_control -> resolve_shots (combat)
+recover_from_suppression
+report_fire_complete -> report_in_position                (reports)
+watch_player_movement -> start_queued_orders
+```
+
+Tick rate, time scale and pause can be changed on the `SimBridge` node in
+the Inspector, also while the game runs (Remote scene tree).
+
+**Command.** Every unit level takes orders from a controller: a script, the
+player or the AI. Both sides have the same options, and AI orders go through
+the same checks as the player's. A unit's work is layered:
+
+```
+Mission     "Assault and capture the hilltop"    (what the unit is told)
+Objectives  approach -> clear -> capture          (worked out by the AI)
+Task/Plan   the commander picks a playbook and gives each sub-unit a task
+            (fire base here, flank there)
+Orders      move, fire, formation, fire mode      (what soldiers carry out)
+```
+
+Playbooks include harbour, linear and all-round defence, fire base and
+assault, two up, bounding advance, patrol and withdraw. The `tactics` module
+chooses covered routes and fire base and assault positions from the ground.
+
+**Maps.** A map is a folder in `core/data/maps/<id>/`, embedded into the core
+when it is built (list new maps in `MAP_FILES` in `core/src/data.rs`). The
+core owns the map; the client draws what the core loaded. In the editor, the
+`MapFile` class shows the same map without running the sim. Regenerate the
+hill map with:
+
+```powershell
+cargo run --release --manifest-path core\Cargo.toml --bin mapgen
+```
+
+This overwrites hand edits to `map.json`. See `core/src/map/mod.rs` for the
+file format, including force tasks.
+
+**Saves and logs.** The game loads `user://save.json` at start and saves when
+the window closes. Every sim event goes to `user://logs/sim_events.log`
+(buffered, repeats collapsed). Printing events to the console is off by
+default because it is slow; turn on `print_events` on the main scene to see
+them there.
+
+## Controls
+
+| Keys | Action |
+|---|---|
+| WASD, Space | Move, jump |
+| Ctrl / Shift | Tactical pace / sprint |
+| C / X | Crouch / prone |
+| LMB / RMB | Fire / aim |
+| R / B | Reload / fire mode |
+| F | Use (ammo box: refill magazines) |
+| T | Tactical map (right-click on it to move the selected units) |
+| Ctrl+1/2/3, Ctrl+4 | Select 1/2/3 Section, Platoon HQ |
+| Ctrl+M / Ctrl+F | Selected units move / fire at the crosshair |
+| Hold Q | Command wheel: orders, formations, fire modes |
+| Shift (with an order) | Queue it after the current orders |
+| Ctrl+Alt+1 | Dev mode: bird's-eye camera, AI commands your platoon |
+| Ctrl+Alt+2 / Ctrl+Alt+3 | Controls panel / game panel |
+
+## Conventions
+
+- World units are metres, +Y up, centred on the origin. North is -Z. Compass
+  headings are clockwise from north.
+- Rust: no star (`*`) imports; components, entities and systems each live in
+  their own folder; run `cargo fmt`.
+- Godot: scripts go in `client/scripts/`, scenes in `client/scenes/<area>/`,
+  shaders in `client/shaders/`. Make reusable pieces their own small scene and
+  script.
+- The player side is Canadian: Canadian ranks, sections and terms.
+- Models are built from code in Blender, then hand-edited. Never overwrite a
+  hand-edited `.blend` (see `art-source/scripts/blender/README.md`).
