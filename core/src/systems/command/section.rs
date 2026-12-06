@@ -21,8 +21,8 @@ use bevy_ecs::query::QueryData;
 use bevy_ecs::system::{Query, ResMut};
 
 use crate::components::{
-    Controller, CurrentOrder, FireControl, Formation, Issuer, Members, Order, Task, TaskKind,
-    TaskStage, Transform, Unit, UnitKind,
+    Controller, CurrentOrder, FireControl, FireMode, Formation, Issuer, LifeState, Members, Order,
+    Task, TaskKind, TaskStage, Transform, Unit, UnitKind,
 };
 use crate::formation::{FormationShape, Spacing};
 use crate::systems::orders::{OrderRequest, PendingOrders, When};
@@ -41,13 +41,14 @@ pub struct TaskedUnit {
     current: &'static CurrentOrder,
     task: &'static mut Task,
     formation: Option<&'static Formation>,
+    fire_mode: Option<&'static FireMode>,
 }
 
 pub fn command_sections(
     mut pending: ResMut<PendingOrders>,
     mut units: Query<TaskedUnit>,
     soldiers: Query<&Transform>,
-    fire: Query<&FireControl>,
+    fire: Query<(&FireControl, &LifeState)>,
 ) {
     let mut order: Vec<(u32, Entity)> = units
         .iter()
@@ -64,6 +65,14 @@ pub fn command_sections(
         let Some((kind, stage)) = u.task.0 else {
             continue;
         };
+        // Nobody left standing: the task is over; no more orders.
+        let fighting = |m: &Entity| fire.get(*m).is_ok_and(|(_, life)| life.fighting());
+        if !u.members.0.iter().any(fighting) {
+            if stage != TaskStage::Done {
+                u.task.set_stage(TaskStage::Done);
+            }
+            continue;
+        }
         let here = centre(
             u.members
                 .0
@@ -89,6 +98,10 @@ pub fn command_sections(
                         shape: wanted.shape,
                         spacing: wanted.spacing,
                     });
+                }
+                let mode = fire_mode_for(kind);
+                if u.fire_mode.is_some_and(|m| *m != mode) {
+                    issue(Order::SetFireMode { mode });
                 }
                 issue(move_order(kind, here));
                 u.task.set_stage(TaskStage::Moving);
@@ -124,12 +137,11 @@ pub fn command_sections(
                 }
             },
             TaskStage::Firing if u.current.order.is_none() => {
-                // Keep suppressing while anyone still has rounds.
-                let any_ammo = u
-                    .members
-                    .0
-                    .iter()
-                    .any(|m| fire.get(*m).is_ok_and(|f| !f.out_of_ammo));
+                // Keep suppressing while anyone still standing has rounds.
+                let any_ammo = u.members.0.iter().any(|m| {
+                    fire.get(*m)
+                        .is_ok_and(|(f, life)| life.fighting() && !f.out_of_ammo)
+                });
                 if let (true, TaskKind::SupportByFire { target, .. }) = (any_ammo, kind) {
                     issue(Order::FireAt { target });
                 } else {
@@ -162,6 +174,24 @@ fn formation_for(kind: TaskKind) -> Formation {
             shape: FormationShape::Arrowhead,
             spacing: Spacing::Open,
         },
+    }
+}
+
+/// The fire mode an AI section takes for a task: ready to shoot at anything
+/// seen when it's there to fight (attacking, defending, holding ground),
+/// returning fire only while it moves.
+fn fire_mode_for(kind: TaskKind) -> FireMode {
+    match kind {
+        TaskKind::Attack { .. }
+        | TaskKind::Defend { .. }
+        | TaskKind::Hold { .. }
+        | TaskKind::Perimeter { .. }
+        | TaskKind::Occupy { .. }
+        | TaskKind::SupportByFire { .. } => FireMode::Alert,
+        TaskKind::MoveTo { .. }
+        | TaskKind::Patrol { .. }
+        | TaskKind::Withdraw { .. }
+        | TaskKind::Advance { .. } => FireMode::ReturnFire,
     }
 }
 

@@ -31,8 +31,15 @@ impl UnitKind {
         match self {
             Self::Platoon => &[],
             // The HQ commands: it moves and forms up, but isn't a fire unit.
-            Self::PlatoonHeadquarters => &["move", "formation", "perimeter", "line"],
-            Self::RifleSection => &["move", "fire", "formation", "perimeter", "line"],
+            Self::PlatoonHeadquarters => &["move", "formation", "fire_mode", "perimeter", "line"],
+            Self::RifleSection => &[
+                "move",
+                "fire",
+                "formation",
+                "fire_mode",
+                "perimeter",
+                "line",
+            ],
         }
     }
 

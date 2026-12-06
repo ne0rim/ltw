@@ -99,6 +99,7 @@ pub struct Target {
 }
 
 pub fn resolve_shots(
+    clock: Res<SimClock>,
     map: Option<Res<ActiveMap>>,
     mut pending: ResMut<PendingShots>,
     mut rng: ResMut<SimRng>,
@@ -182,6 +183,10 @@ pub fn resolve_shots(
             target: impact,
             rounds: 1,
         });
+        // The muzzle flash gives the shooter away.
+        if let Ok(mut t) = targets.get_mut(shot.shooter) {
+            t.fire.fired_tick = Some(clock.tick);
+        }
 
         // Near misses suppress whoever they pass.
         for (i, p) in people.iter().enumerate() {
@@ -197,6 +202,8 @@ pub fn resolve_shots(
                 && let Ok(mut t) = targets.get_mut(p.0)
             {
                 t.suppression.0 = (t.suppression.0 + tuning::SUPPRESS_PER_ROUND).min(1.0);
+                t.fire.under_fire_tick = Some(clock.tick);
+                t.fire.under_fire_from = shot.origin;
             }
         }
 
@@ -264,7 +271,8 @@ mod tests {
     use std::f32::consts::PI;
 
     use crate::components::{
-        Activity, Inventory, Issuer, LifeState, Order, Side, Suppression, WeaponState,
+        Activity, Controller, FireMode, Inventory, Issuer, LifeState, Order, Side, Suppression,
+        WeaponState,
     };
     use crate::events::SimEvent;
     use crate::sim::{Sim, SimConfig, SoldierInfo};
@@ -294,6 +302,15 @@ mod tests {
     #[test]
     fn the_players_shot_kills_the_soldier_it_is_aimed_at() {
         let (mut sim, _) = two_platoons();
+        // Nobody shoots back (this is about the one round).
+        sim.world_mut()
+            .query::<&mut FireMode>()
+            .iter_mut(sim.world_mut())
+            .for_each(|mut m| *m = FireMode::HoldFire);
+        sim.world_mut()
+            .query::<&mut Controller>()
+            .iter_mut(sim.world_mut())
+            .for_each(|mut c| *c = Controller::Script);
         let target = sim
             .soldiers()
             .into_iter()

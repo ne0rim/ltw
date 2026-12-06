@@ -133,11 +133,16 @@ pub fn command_platoons(
                     .map(|t| t.position),
             )
         };
+        // A sub-unit with nobody left standing counts as gone (no stage), so
+        // plans don't wait on it or keep giving it tasks.
         let stage_of = |id: u32| -> Option<TaskStage> {
-            units
-                .get(*by_id.get(&id)?)
-                .ok()
-                .and_then(|u| u.task.stage())
+            let u = units.get(*by_id.get(&id)?).ok()?;
+            let anyone = u
+                .members
+                .0
+                .iter()
+                .any(|m| bodies.get(*m).is_ok_and(|b| b.1.fighting()));
+            if anyone { u.task.stage() } else { None }
         };
         let here = centre(subs.all().filter_map(pos_of));
 

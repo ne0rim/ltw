@@ -38,6 +38,7 @@ const ORDER_HELP := [
 	["move", "Move · Ctrl+M at crosshair · wheel (Q) · right-click on map"],
 	["fire", "Fire one magazine · Ctrl+F at crosshair · wheel (Q)"],
 	["formation", "Formation & spacing · wheel (Q)"],
+	["fire_mode", "Fire mode: hold fire · return fire · alert · wheel (Q)"],
 ]
 const KIND_NAMES := {"rifle_section": "rifle section", "platoon_hq": "platoon HQ"}
 
@@ -198,7 +199,7 @@ func _order_lines() -> PackedStringArray:
 		var now := "idle"
 		if u.order != "none":
 			now = "%s, %.0f m from you" % [u.order, player.global_position.distance_to(u.order_target)]
-		lines.append("   now: %s" % now)
+		lines.append("   now: %s · %s" % [now, PlatoonView.fire_mode_text(u.get("fire_mode", ""))])
 		var q: Array = u.get("queue", [])
 		if not q.is_empty():
 			var steps := PackedStringArray()

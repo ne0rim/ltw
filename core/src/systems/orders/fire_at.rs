@@ -48,6 +48,7 @@ pub fn assign(
                 .map_or(0, |w| w.stats.magazine_capacity);
             s.goal.0 = None;
             s.fire.target = Some(target);
+            s.fire.auto = false;
             s.fire.out_of_ammo = false;
             // Stagger the first shots so the unit doesn't fire in unison.
             s.fire.cooldown = rng.unit() * tuning::FIRST_SHOT_STAGGER;
@@ -175,9 +176,11 @@ pub fn fire_control(
             tuning::RIFLE_INTERVAL
         };
         fire.cooldown = lo + (hi - lo) * rng.unit();
+        fire.fired_tick = Some(clock.tick);
         *activity = Activity::Firing;
         if fire.rounds_left == 0 {
             fire.target = None;
+            fire.auto = false;
             *activity = Activity::Idle;
         }
     }

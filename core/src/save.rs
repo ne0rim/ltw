@@ -25,11 +25,11 @@ use bevy_ecs::world::World;
 use serde::{Deserialize, Serialize};
 
 use crate::components::{
-    Activity, CommissionedOfficer, Controller, CurrentOrder, FireControl, FireTeam, Formation,
-    FormationSlot, Gait, GoalFacing, Health, Holder, Inventory, Leader, LifeState, Members,
-    Mission, MoveGoal, Order, OrderQueue, ParentUnit, Plan, PlayerBody, Rank, Role, Side, Soldier,
-    SquadMember, Stance, Suppression, Task, Transform, Unit, UnitKind, Velocity, Veterancy,
-    WeaponState, WeaponStats, weapon_spec,
+    Activity, CommissionedOfficer, Controller, CurrentOrder, FireControl, FireMode, FireTeam,
+    Formation, FormationSlot, Gait, GoalFacing, Health, Holder, Inventory, Leader, LifeState,
+    Members, Mission, MoveGoal, Order, OrderQueue, ParentUnit, Plan, PlayerBody, Rank, Role, Side,
+    Soldier, SquadMember, Stance, Suppression, Task, Transform, Unit, UnitKind, Velocity,
+    Veterancy, WeaponState, WeaponStats, weapon_spec,
 };
 use crate::entities::platoon::NextIds;
 use crate::entities::soldier::{BodyBundle, SoldierBundle};
@@ -98,6 +98,8 @@ pub struct UnitSave {
     /// Orders waiting their turn.
     #[serde(default)]
     pub queue: Vec<Order>,
+    #[serde(default)]
+    pub fire_mode: FireMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -239,12 +241,20 @@ pub fn capture(world: &mut World, player: Entity) -> SaveGame {
             Option<&Formation>,
             Option<&Mission>,
             Option<&OrderQueue>,
+            Option<&FireMode>,
         ),
     )>();
     let mut units: Vec<UnitSave> = uq
         .iter(world)
         .map(
-            |(u, m, l, p, o, (side, controller, task, plan, formation, mission, queue))| {
+            |(
+                u,
+                m,
+                l,
+                p,
+                o,
+                (side, controller, task, plan, formation, mission, queue, fire_mode),
+            )| {
                 let o = o.copied().unwrap_or_default();
                 UnitSave {
                     id: u.id,
@@ -264,6 +274,7 @@ pub fn capture(world: &mut World, player: Entity) -> SaveGame {
                     formation: formation.copied().unwrap_or_default(),
                     mission: mission.cloned(),
                     queue: queue.map_or_else(Vec::new, |q| q.0.clone()),
+                    fire_mode: fire_mode.copied().unwrap_or_default(),
                 }
             },
         )
@@ -407,6 +418,7 @@ pub fn restore(world: &mut World, player: Entity, save: &SaveGame) {
         bundle.task = u.task;
         bundle.formation = u.formation;
         bundle.queue = OrderQueue(u.queue.clone());
+        bundle.fire_mode = u.fire_mode;
         let e = world.spawn(bundle).id();
         if let Some(plan) = &u.plan {
             world.entity_mut(e).insert(plan.clone());

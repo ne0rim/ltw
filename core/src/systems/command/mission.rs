@@ -4,7 +4,10 @@
 //!                         pick a covered form-up point to approach from)
 //!   active objective    → done when its condition holds; otherwise, if the
 //!                         AI finished the task anyway (e.g. assaulted but
-//!                         enemy still fight on), it goes again
+//!                         enemy still fight on), it goes again after
+//!                         `RETRY_AFTER_S` to regroup; a unit with no rifle
+//!                         section still fighting doesn't attack again but
+//!                         holds where it is
 //!   none active         → start the next ready one as the unit's `Task`
 //!   all done            → report the mission complete (once)
 //!
@@ -13,14 +16,15 @@
 
 use bevy_ecs::entity::Entity;
 use bevy_ecs::query::{QueryData, With};
-use bevy_ecs::system::{Commands, Query, Res, ResMut};
+use bevy_ecs::system::{Commands, Query, Res, ResMut, SystemParam};
 
 use crate::components::{
     Controller, Leader, LifeState, Members, Mission, MissionKind, ObjectiveKind, ObjectiveState,
-    Plan, Side, Soldier, Task, TaskStage, Transform, Unit,
+    Plan, Side, Soldier, Task, TaskKind, TaskStage, Transform, Unit, UnitKind,
 };
 use crate::events::{SimEvent, SimEvents};
 use crate::map::ActiveMap;
+use crate::sim::SimClock;
 use crate::tactics::choose_approach;
 
 use super::geometry::{centre, distance};
@@ -46,11 +50,15 @@ pub fn run_missions(
     mut commands: Commands,
     mut events: ResMut<SimEvents>,
     mut units: Query<MissionUnit>,
-    members: Query<&Members>,
-    is_unit: Query<(), With<Unit>>,
-    soldiers: Query<Body, With<Soldier>>,
-    map: Option<Res<ActiveMap>>,
+    world: MissionWorld,
 ) {
+    let MissionWorld {
+        members,
+        kinds,
+        soldiers,
+        clock,
+        map,
+    } = world;
     let mut order: Vec<(u32, Entity)> = units.iter().map(|u| (u.unit.id, u.entity)).collect();
     order.sort_unstable();
 
@@ -61,7 +69,7 @@ pub fn run_missions(
         let callsign = u.unit.callsign.clone();
         let side = u.side.copied().unwrap_or_default();
         let ai = u.controller.copied() == Some(Controller::Ai);
-        let own = soldiers_of(e, &members, &is_unit);
+        let own = soldiers_of(e, &members, &kinds);
         let fighting = |s: &Body| !matches!(s.1, LifeState::Dead | LifeState::Incapacitated);
 
         // The commander, or anyone left standing if the commander is down.
@@ -141,9 +149,28 @@ pub fn run_missions(
             } else {
                 if stage == Some(TaskStage::Done) {
                     // The task ran its course but the objective isn't met
-                    // (enemy still in the area): go again with a fresh plan.
-                    *u.task = Task::new(task);
-                    commands.entity(e).remove::<Plan>();
+                    // (enemy still in the area).
+                    if !can_assault(e, &members, &kinds, &soldiers) {
+                        // Nobody left to attack with: hold where we are.
+                        if let Some(position) = here {
+                            *u.task = Task::new(TaskKind::Hold { position });
+                            commands.entity(e).remove::<Plan>();
+                        }
+                    } else {
+                        match u.mission.retry_tick {
+                            // Regroup first, then go again with a fresh plan.
+                            None => {
+                                let wait = (tuning::RETRY_AFTER_S / clock.dt.max(1e-6)) as u64;
+                                u.mission.retry_tick = Some(clock.tick + wait);
+                            }
+                            Some(t) if clock.tick >= t => {
+                                u.mission.retry_tick = None;
+                                *u.task = Task::new(task);
+                                commands.entity(e).remove::<Plan>();
+                            }
+                            Some(_) => {}
+                        }
+                    }
                 }
                 continue;
             }
@@ -180,17 +207,45 @@ pub fn run_missions(
     }
 }
 
-/// Every soldier in a unit and the units below it.
-fn soldiers_of(
-    top: Entity,
+/// What the mission system reads about the world, grouped to keep the
+/// system's parameter list short.
+#[derive(SystemParam)]
+pub struct MissionWorld<'w, 's> {
+    members: Query<'w, 's, &'static Members>,
+    kinds: Query<'w, 's, &'static Unit>,
+    soldiers: Query<'w, 's, Body<'static>, With<Soldier>>,
+    clock: Res<'w, SimClock>,
+    map: Option<Res<'w, ActiveMap>>,
+}
+
+/// Does the unit still have a rifle section with someone fighting in it?
+/// (The HQ alone doesn't assault.)
+fn can_assault(
+    unit: Entity,
     members: &Query<&Members>,
-    is_unit: &Query<(), With<Unit>>,
-) -> Vec<Entity> {
+    kinds: &Query<&Unit>,
+    soldiers: &Query<Body, With<Soldier>>,
+) -> bool {
+    members.get(unit).is_ok_and(|m| {
+        m.0.iter().any(|child| {
+            kinds
+                .get(*child)
+                .is_ok_and(|u| u.kind == UnitKind::RifleSection)
+                && members.get(*child).is_ok_and(|sm| {
+                    sm.0.iter()
+                        .any(|s| soldiers.get(*s).is_ok_and(|b| b.1.fighting()))
+                })
+        })
+    })
+}
+
+/// Every soldier in a unit and the units below it.
+fn soldiers_of(top: Entity, members: &Query<&Members>, kinds: &Query<&Unit>) -> Vec<Entity> {
     let mut out = Vec::new();
     let mut stack = vec![top];
     while let Some(e) = stack.pop() {
         for m in members.get(e).map(|m| m.0.as_slice()).unwrap_or(&[]) {
-            if is_unit.contains(*m) {
+            if kinds.contains(*m) {
                 stack.push(*m);
             } else {
                 out.push(*m);

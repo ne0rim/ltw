@@ -16,7 +16,7 @@ pub mod player;
 pub mod transform;
 pub mod weapon;
 
-pub use combat::{Activity, FireControl, Suppression, Veterancy};
+pub use combat::{Activity, FireControl, FireMode, Suppression, Veterancy};
 pub use command::{
     Controller, Issuer, MAX_ROUTE, Plan, PlanPhase, Playbook, Route, Side, Task, TaskKind,
     TaskStage,

@@ -11,6 +11,12 @@ extends Node3D
 @export var map_id: String = "hill"
 ## Loaded when the game starts and written when the window is closed.
 @export var save_path: String = "user://save.json"
+## Also print every sim event to the console. Off by default: console
+## printing is slow (about a millisecond a line on Windows) and a battle makes
+## many events a tick. Every event is logged to a file anyway (SimBridge's
+## `log_events`, user://logs/sim_events.log), cheaply; the dev panel
+## (Ctrl+Alt+1) shows the latest one.
+@export var print_events := false
 
 @onready var _sim: SimBridge = $SimBridge
 @onready var _terrain: Terrain = $Terrain
@@ -29,7 +35,8 @@ var _dev_mode := false
 
 
 func _ready() -> void:
-	_sim.sim_event.connect(_on_sim_event)
+	if print_events:
+		_sim.sim_event.connect(_on_sim_event)
 
 	var loaded := _sim.load_game(_os_save_path())
 	if loaded and _sim.get_map().is_empty():
@@ -185,6 +192,7 @@ func _physics_process(_delta: float) -> void:
 		_player.velocity, _player.stance, _player.gait)
 
 
+## Console printout of sim events (only connected when `print_events` is on).
 func _on_sim_event(kind: String, data: Dictionary) -> void:
 	if kind in ["shot_fired", "reloaded", "out_of_ammo"] and data.get("soldier_id", -1) != _platoon.player_info.get("id", -2):
 		return  # too frequent to log for the whole platoon

@@ -485,9 +485,10 @@ func _squad_lines() -> PackedStringArray:
 		var queued: int = u.get("queue", []).size()
 		lines.append("%s[%s] %s · %s %s" % [mark, u.callsign, u.name,
 			leader.get("rank", "?"), leader.get("name", "no leader")])
-		lines.append("   %d/%d fit%s · %s%s · %d rds · %s" % [fit, u.soldier_ids.size(),
+		lines.append("   %d/%d fit%s · %s%s · %s · %d rds · %s" % [fit, u.soldier_ids.size(),
 			(", %d down" % down) if down > 0 else "", u.status,
-			(" +%d queued" % queued) if queued > 0 else "", u.rounds,
+			(" +%d queued" % queued) if queued > 0 else "",
+			PlatoonView.fire_mode_text(u.get("fire_mode", "")), u.rounds,
 			PlatoonView.formation_text(u)])
 	lines.append("")
 	lines.append("Click: select · Shift+click: add")

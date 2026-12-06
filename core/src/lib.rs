@@ -16,6 +16,7 @@ pub mod ballistics;
 pub mod components;
 pub mod data;
 pub mod entities;
+pub mod event_log;
 pub mod events;
 pub mod formation;
 pub mod map;

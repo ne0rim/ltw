@@ -107,4 +107,45 @@ pub struct FireControl {
     /// the order is given). The soldier stops firing at 0.
     #[serde(default)]
     pub rounds_left: u32,
+    /// The target was chosen by the soldier (fire modes), not ordered.
+    #[serde(default)]
+    pub auto: bool,
+    /// The tick the soldier last fired on: muzzle flash gives them away.
+    #[serde(default)]
+    pub fired_tick: Option<u64>,
+    /// The tick a round last came close on, and where it was fired from.
+    #[serde(default)]
+    pub under_fire_tick: Option<u64>,
+    #[serde(default)]
+    pub under_fire_from: [f32; 3],
+}
+
+/// A unit's standing rule for opening fire (see `systems::engage`).
+#[derive(
+    Component, Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize,
+)]
+pub enum FireMode {
+    /// Don't shoot unless ordered to.
+    HoldFire,
+    /// Once fired on, take cover and shoot back at enemy you can see.
+    #[default]
+    ReturnFire,
+    /// Shoot at any enemy you can see in range.
+    Alert,
+}
+
+impl FireMode {
+    pub const ALL: [Self; 3] = [Self::HoldFire, Self::ReturnFire, Self::Alert];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::HoldFire => "hold_fire",
+            Self::ReturnFire => "return_fire",
+            Self::Alert => "alert",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.name() == name)
+    }
 }

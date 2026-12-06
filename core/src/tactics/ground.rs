@@ -134,10 +134,7 @@ impl<'a> Ground<'a> {
 
     /// Is a point under a tree's canopy?
     pub fn concealed(&self, p: [f32; 3]) -> bool {
-        self.map
-            .objects_within(p, 12.0)
-            .into_iter()
-            .any(|(_, o)| o.kind == ObjectKind::Tree && flat(o.position, p) < o.canopy_m)
+        concealed(self.map, p)
     }
 
     /// How much the watchers see of someone standing at `p` (0..1). Canopy
@@ -165,6 +162,13 @@ impl<'a> Ground<'a> {
     pub fn can_see(&self, eye: [f32; 3], at: [f32; 3]) -> bool {
         flat(eye, at) <= weights::SIGHT_MAX_M && clear_sight(self.map, eye, at)
     }
+}
+
+/// Is a point under a tree's canopy?
+pub fn concealed(map: &MapDef, p: [f32; 3]) -> bool {
+    map.objects_within(p, 12.0)
+        .into_iter()
+        .any(|(_, o)| o.kind == ObjectKind::Tree && flat(o.position, p) < o.canopy_m)
 }
 
 /// Is the straight line from `a` to `b` free of ground and objects?

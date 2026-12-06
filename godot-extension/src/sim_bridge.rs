@@ -2,21 +2,29 @@
 //!
 //! Every ticker setting is an exported property. You can change it in the
 //! Inspector, including while the game runs (Remote scene tree).
+//!
+//! It also keeps the sim event log (`ltw_core::event_log`): every event goes
+//! to `event_log_path`, buffered and with repeats collapsed, flushed about
+//! once a sim second and when the game closes. One file, started fresh each
+//! run.
 
+use std::fs::File;
+use std::io::BufWriter;
 use std::path::Path;
 
 use godot::builtin::{
     GString, PackedFloat32Array, PackedInt32Array, PackedStringArray, PackedVector3Array, VarArray,
     VarDictionary, Variant, Vector3, vdict,
 };
-use godot::classes::{INode, Node};
+use godot::classes::{INode, Node, ProjectSettings, Time};
 use godot::global::{godot_error, godot_print};
 use godot::meta::ToGodot;
-use godot::obj::{Base, WithUserSignals};
+use godot::obj::{Base, Singleton, WithUserSignals};
 use godot::register::{GodotClass, godot_api};
 
 use crate::map_dicts;
-use ltw_core::components::Order;
+use ltw_core::components::{FireMode, Order};
+use ltw_core::event_log::EventLog;
 use ltw_core::formation::{FormationShape, Spacing};
 use ltw_core::sim::{Sim, SimConfig, defaults};
 use ltw_core::{Gait, PlayerReport, SimEvent, Stance, Transform, Velocity};
@@ -43,12 +51,32 @@ pub struct SimBridge {
     #[export]
     paused: bool,
 
+    /// Write every sim event to `event_log_path`: buffered and with repeats
+    /// collapsed, so it's cheap enough to leave on.
+    #[export]
+    #[init(val = true)]
+    log_events: bool,
+
+    /// The event log file (`user://` paths work). One file, started fresh
+    /// each run.
+    #[export]
+    #[init(val = GString::from("user://logs/sim_events.log"))]
+    event_log_path: GString,
+
+    log: Option<EventLog<BufWriter<File>>>,
+    /// Tick the log was last flushed on.
+    log_flushed_at: u64,
+
     sim: Sim,
     base: Base<Node>,
 }
 
 #[godot_api]
 impl INode for SimBridge {
+    fn ready(&mut self) {
+        self.open_log();
+    }
+
     fn process(&mut self, delta: f64) {
         self.sync_config();
         let ran = self.sim.update(delta);
@@ -149,6 +177,7 @@ impl SimBridge {
         match Sim::load_from_file(self.sim.config, Path::new(&path)) {
             Ok(Some(sim)) => {
                 self.sim = sim;
+                self.log_note(&format!("loaded save {path}"));
                 godot_print!("[save] loaded {path}");
                 true
             }
@@ -165,6 +194,7 @@ impl SimBridge {
     fn reset(&mut self) {
         self.sync_config();
         self.sim = Sim::new(self.sim.config);
+        self.log_note("new game");
     }
 
     /// Write the sim to `path` (an absolute OS path). Returns true on success.
@@ -190,7 +220,10 @@ impl SimBridge {
     #[func]
     fn start_map(&mut self, id: GString) -> bool {
         match self.sim.start_map(&id.to_string()) {
-            Ok(()) => true,
+            Ok(()) => {
+                self.log_note(&format!("started map {id}"));
+                true
+            }
             Err(e) => {
                 godot_error!("start_map: {e}");
                 false
@@ -342,6 +375,7 @@ impl SimBridge {
                 "task_stage" => &u.task_stage.map_or("", |t| t.name()).to_variant(),
                 "playbook" => &u.playbook.map_or("", |p| p.name()).to_variant(),
                 "plan_phase" => &u.plan_phase.map_or("", |p| p.name()).to_variant(),
+                "fire_mode" => &u.fire_mode.name().to_variant(),
                 "orders" => &u.orders.iter().map(|o| GString::from(*o)).collect::<PackedStringArray>().to_variant(),
                 "queue" => &queue_dicts(&u.queue).to_variant(),
                 "route" => &u.route.iter().map(|p| v3(*p)).collect::<PackedVector3Array>().to_variant(),
@@ -404,6 +438,18 @@ impl SimBridge {
             Order::SetFormation { shape, spacing },
             after,
         );
+    }
+
+    /// Set units' fire mode by name ("hold_fire", "return_fire", "alert"),
+    /// now or `after` their current orders. It holds through later moves.
+    #[func]
+    fn order_fire_mode(&mut self, unit_ids: PackedInt32Array, mode: GString, after: bool) {
+        let Some(mode) = FireMode::from_name(&mode.to_string()) else {
+            godot_error!("unknown fire mode {mode}");
+            return;
+        };
+        self.sim
+            .player_order(&ids_of(&unit_ids), Order::SetFireMode { mode }, after);
     }
 
     /// Every formation shape's name, in menu order.
@@ -494,6 +540,18 @@ impl SimBridge {
         }
     }
 
+    /// Developer tool: run one tick system by system; returns how long each
+    /// took (ms), by system name.
+    #[func]
+    fn dev_profile_tick(&mut self) -> VarDictionary {
+        let mut out = VarDictionary::new();
+        for (name, ms) in self.sim.profile_tick() {
+            out.set(name, ms);
+        }
+        self.flush_events();
+        out
+    }
+
     /// Developer tool: bring a dead player back to life.
     #[func]
     fn dev_revive_player(&mut self) {
@@ -530,9 +588,67 @@ impl SimBridge {
         self.flush_events();
     }
 
-    /// Emit a `sim_event` signal for everything the sim produced.
+    /// Start the event log (if `log_events`), replacing last run's.
+    fn open_log(&mut self) {
+        self.log = None;
+        if !self.log_events {
+            return;
+        }
+        let path = ProjectSettings::singleton()
+            .globalize_path(&self.event_log_path)
+            .to_string();
+        let header = format!(
+            "Lead the Way sim event log · {} · {} ticks/s",
+            Time::singleton().get_datetime_string_from_system(),
+            self.tick_rate_hz
+        );
+        match EventLog::create(Path::new(&path), 1.0 / self.tick_rate_hz, &header) {
+            Ok(log) => {
+                self.log = Some(log);
+                self.log_flushed_at = self.sim.clock().tick;
+                godot_print!("[log] sim events -> {path}");
+            }
+            Err(e) => {
+                godot_error!("event log {path}: {e}");
+            }
+        }
+    }
+
+    /// A free-text line in the event log (game started, save loaded...).
+    fn log_note(&mut self, text: &str) {
+        let tick = self.sim.clock().tick;
+        if let Some(log) = &mut self.log {
+            log.note(tick, text);
+        }
+    }
+
+    /// Push the log to its file about once a sim second.
+    fn flush_log_if_due(&mut self) {
+        let tick = self.sim.clock().tick;
+        let every = self.tick_rate_hz.max(1.0) as u64;
+        if tick.saturating_sub(self.log_flushed_at) < every && tick >= self.log_flushed_at {
+            return;
+        }
+        self.log_flushed_at = tick;
+        if let Some(log) = &mut self.log
+            && let Err(e) = log.flush(tick)
+        {
+            godot_error!("event log: {e}");
+            self.log = None;
+        }
+    }
+
+    /// Log and emit a `sim_event` signal for everything the sim produced.
     fn flush_events(&mut self) {
-        for event in self.sim.drain_events() {
+        let tick = self.sim.clock().tick;
+        let events = self.sim.drain_events();
+        if let Some(log) = &mut self.log {
+            for event in &events {
+                log.record(tick, event);
+            }
+        }
+        self.flush_log_if_due();
+        for event in events {
             let (kind, data) = match event {
                 SimEvent::PlayerMovementChanged {
                     tick,

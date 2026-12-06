@@ -29,6 +29,11 @@ pub enum LifeState {
 }
 
 impl LifeState {
+    /// Can still act: move, shoot, take orders (healthy or wounded).
+    pub fn fighting(self) -> bool {
+        matches!(self, Self::Healthy | Self::Wounded)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Healthy => "healthy",

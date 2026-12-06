@@ -4,6 +4,8 @@ use bevy_ecs::component::Component;
 
 use crate::formation::{FormationShape, Spacing};
 
+use super::combat::FireMode;
+
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Order {
     /// Walk to `target` and form up facing `facing` (yaw, radians).
@@ -26,6 +28,9 @@ pub enum Order {
         shape: FormationShape,
         spacing: Spacing,
     },
+    /// Change the unit's fire mode (hold fire, return fire, alert). Like a
+    /// formation, it doesn't replace what the unit is doing.
+    SetFireMode { mode: FireMode },
     /// Spread evenly along the line from `from` to `to`, all facing `facing`
     /// (yaw); crouched if `crouch` (behind a barricade).
     Line {
@@ -44,6 +49,7 @@ impl Order {
             Self::Perimeter { .. } => "perimeter",
             Self::Line { .. } => "line",
             Self::SetFormation { .. } => "formation",
+            Self::SetFireMode { .. } => "fire_mode",
         }
     }
     pub fn target(&self) -> [f32; 3] {
@@ -51,7 +57,7 @@ impl Order {
             Self::MoveTo { target, .. } | Self::FireAt { target } => target,
             Self::Perimeter { centre, .. } => centre,
             Self::Line { from, to, .. } => midpoint(from, to),
-            Self::SetFormation { .. } => [0.0; 3],
+            Self::SetFormation { .. } | Self::SetFireMode { .. } => [0.0; 3],
         }
     }
     /// Orders that walk soldiers somewhere and end when they have all arrived.

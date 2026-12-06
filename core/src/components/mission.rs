@@ -149,6 +149,10 @@ pub struct Mission {
     /// Set once the "mission complete" report has been made.
     #[serde(default)]
     pub reported_complete: bool,
+    /// An attack ended without the objective being met: try again from this
+    /// tick (a pause to regroup, not instantly).
+    #[serde(default)]
+    pub retry_tick: Option<u64>,
 }
 
 impl Mission {
@@ -159,6 +163,7 @@ impl Mission {
             kind,
             objectives: Vec::new(),
             reported_complete: false,
+            retry_tick: None,
         }
     }
 

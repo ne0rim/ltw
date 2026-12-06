@@ -72,6 +72,12 @@ pub fn apply_orders(
                 unit_ids.contains(&u.unit.id)
                     && u.unit.kind.accepts(order.name())
                     && issuer.may_command(*u.controller)
+                    // Nobody left to carry it out (or the player alone, who
+                    // moves themselves).
+                    && u.members
+                        .0
+                        .iter()
+                        .any(|m| soldiers.get(*m).is_ok_and(|s| s.life.fighting()))
             })
             .map(|u| Recipient {
                 entity: u.entity,
@@ -116,6 +122,19 @@ pub fn apply_orders(
             continue;
         }
 
+        if let Order::SetFireMode { mode } = order {
+            for r in &recipients {
+                if let Ok(mut u) = units.get_mut(r.entity) {
+                    *u.fire_mode = mode;
+                }
+                events.push(SimEvent::OrderAcknowledged {
+                    unit_id: r.id,
+                    callsign: r.callsign.clone(),
+                    order: "fire_mode",
+                });
+            }
+            continue;
+        }
         if let Order::SetFormation { shape, spacing } = order {
             set_formation(
                 &recipients,
@@ -128,7 +147,7 @@ pub fn apply_orders(
         }
 
         match order {
-            Order::SetFormation { .. } => {}
+            Order::SetFormation { .. } | Order::SetFireMode { .. } => {}
             Order::MoveTo { target, facing } => {
                 move_to::assign(&recipients, target, facing, &mut soldiers)
             }

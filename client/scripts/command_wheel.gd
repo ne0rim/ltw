@@ -17,7 +17,10 @@ extends Control
 ## doesn't fire.
 
 ## Inner ring: (id, label).
-const ACTIONS := [["move", "Move here"], ["fire", "Fire here"], ["spacing", ""]]
+const ACTIONS := [["move", "Move here"], ["fire", "Fire here"], ["alert", "Alert"],
+	["return_fire", "Return fire"], ["hold_fire", "Hold fire"], ["spacing", ""]]
+## Inner-ring actions that set the fire mode.
+const FIRE_MODES := ["hold_fire", "return_fire", "alert"]
 const FORMATION_LABELS := {
 	"single_file": "Single file",
 	"file": "File",
@@ -29,8 +32,8 @@ const FORMATION_LABELS := {
 
 @export var dead_zone := 40.0
 @export var inner_radius := 55.0
-@export var ring_split := 135.0
-@export var outer_radius := 235.0
+@export var ring_split := 160.0
+@export var outer_radius := 262.0
 @export var font_size := 17
 
 var command: CommandInput
@@ -111,6 +114,8 @@ func _execute(option: Array, after: bool) -> void:
 			command.order_fire_at_point(_target, after)
 		["action", "spacing"]:
 			command.order_formation(current[0], _other_spacing(current[1]), after)
+		["action", var mode] when mode in FIRE_MODES:
+			command.order_fire_mode(mode, after)
 		["formation", var shape]:
 			command.order_formation(shape, current[1], after)
 
@@ -121,6 +126,8 @@ static func _order_of(option: Array) -> String:
 		return ""
 	if option[0] == "formation" or option == ["action", "spacing"]:
 		return "formation"
+	if option[1] in FIRE_MODES:
+		return "fire_mode"
 	return option[1]
 
 
@@ -149,6 +156,14 @@ static func _segment(d: Vector2, n: int) -> int:
 	var step := TAU / n
 	var a := fposmod(atan2(d.y, d.x) + PI / 2.0 + step / 2.0, TAU)
 	return int(a / step) % n
+
+
+## The first selected unit's fire mode.
+func _current_fire_mode() -> String:
+	for u in platoon.units:
+		if command.selected.has(u.id):
+			return u.get("fire_mode", "")
+	return ""
 
 
 ## [shape, spacing] of the first selected unit.
@@ -185,7 +200,10 @@ func _draw() -> void:
 			label = "%s spacing" % _other_spacing(current[1]).capitalize()
 		var ok := _allowed(["action", id])
 		var lit: bool = _hover == ["action", id] and ok
-		_draw_segment(c, inner_radius, ring_split - 6.0, i, ACTIONS.size(), lit, false, ok)
+		var now: bool = ok and id == _current_fire_mode()
+		if now:
+			label = "● " + label
+		_draw_segment(c, inner_radius, ring_split - 6.0, i, ACTIONS.size(), lit, now, ok)
 		_draw_label(c, (inner_radius + ring_split - 6.0) / 2.0, i, ACTIONS.size(), label,
 			font, ok)
 

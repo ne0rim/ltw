@@ -120,6 +120,21 @@ func order_fire_at_point(target: Vector3, after := false) -> void:
 	_order_feedback("fire", target, after)
 
 
+## Set the selected units' fire mode ("hold_fire", "return_fire", "alert"):
+## now, or `after` their current orders. It holds through later moves.
+func order_fire_mode(mode: String, after := false) -> void:
+	if not _check_selection("fire_mode"):
+		return
+	sim.order_fire_mode(selected, mode, after)
+	var calls := PackedStringArray()
+	for u in platoon.units:
+		if selected.has(u.id):
+			calls.append(u.callsign)
+	last_message = "%s%s %s" % ["QUEUED " if after else "",
+		PlatoonView.fire_mode_text(mode).to_upper(), " ".join(calls)]
+	order_given.emit("fire_mode", selected, Vector3.ZERO)
+
+
 ## Change the selected units' formation, e.g. ("arrowhead", "open"): now, or
 ## `after` their current orders.
 func order_formation(shape: String, spacing: String, after := false) -> void:
@@ -220,7 +235,8 @@ func _spawn_marker(order: String, target: Vector3, calls: String) -> void:
 	label.no_depth_test = true
 	label.position.y = 2.9
 	m.add_child(label)
-	get_tree().current_scene.add_child(m)
+	var scene := get_tree().current_scene
+	(scene if scene else get_tree().root).add_child(m)
 	m.global_position = target
 	_markers.append([m, marker_time])
 

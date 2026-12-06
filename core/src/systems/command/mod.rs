@@ -94,6 +94,9 @@ pub mod tuning {
     pub const COLUMN_GAP: f32 = 25.0;
     /// Form-up points stay this far inside the map edge (m).
     pub const MAP_EDGE_MARGIN: f32 = 20.0;
+    /// An attack that ends with the objective not met goes again after this
+    /// long (s).
+    pub const RETRY_AFTER_S: f64 = 30.0;
     /// The commander counts as at the form-up point within this distance (m).
     pub const APPROACH_REACHED: f32 = 25.0;
 }
