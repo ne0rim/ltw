@@ -258,7 +258,8 @@ pub fn report_in_position(
     goals: Query<&MoveGoal, Without<PlayerControlled>>,
 ) {
     for mut u in &mut units {
-        if !u.current.order.is_some_and(|o| o.is_move()) {
+        // A unit in cover from fire hasn't arrived: it's waiting to carry on.
+        if !u.current.order.is_some_and(|o| o.is_move()) || u.current.in_cover_since.is_some() {
             continue;
         }
         let still_moving = u

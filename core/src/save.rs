@@ -100,6 +100,12 @@ pub struct UnitSave {
     pub queue: Vec<Order>,
     #[serde(default)]
     pub fire_mode: FireMode,
+    /// When the current order was given, and since when the unit has been
+    /// in cover from fire, breaking off its move (ticks).
+    #[serde(default)]
+    pub order_given_tick: u64,
+    #[serde(default)]
+    pub in_cover_since: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -275,6 +281,8 @@ pub fn capture(world: &mut World, player: Entity) -> SaveGame {
                     mission: mission.cloned(),
                     queue: queue.map_or_else(Vec::new, |q| q.0.clone()),
                     fire_mode: fire_mode.copied().unwrap_or_default(),
+                    order_given_tick: o.given_tick,
+                    in_cover_since: o.in_cover_since,
                 }
             },
         )
@@ -412,6 +420,8 @@ pub fn restore(world: &mut World, player: Entity, save: &SaveGame) {
         bundle.order = CurrentOrder {
             order: u.order,
             arrived_reported: u.arrived_reported,
+            given_tick: u.order_given_tick,
+            in_cover_since: u.in_cover_since,
         };
         bundle.side = u.side;
         bundle.controller = u.controller;

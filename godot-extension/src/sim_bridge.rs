@@ -415,6 +415,17 @@ impl SimBridge {
             .player_order(&ids_of(&unit_ids), Order::FireAt { target }, after);
     }
 
+    /// Order units (by unit id) to take cover from an enemy at `threat` (a
+    /// point on the ground): each soldier gets behind the nearest tree, rock
+    /// or sandbags on the far side from it. Now, or `after` their current
+    /// orders.
+    #[func]
+    fn order_take_cover(&mut self, unit_ids: PackedInt32Array, threat: Vector3, after: bool) {
+        let threat = [threat.x, threat.y, threat.z];
+        self.sim
+            .player_order(&ids_of(&unit_ids), Order::TakeCover { threat }, after);
+    }
+
     /// Change units' formation (shape and spacing by name, e.g. "arrowhead",
     /// "open"), now or `after` their current orders. Unknown names are
     /// reported and ignored.
@@ -844,6 +855,27 @@ impl SimBridge {
                 SimEvent::OutOfAmmo { soldier_id } => (
                     "out_of_ammo",
                     vdict! { "soldier_id" => &(soldier_id as i64).to_variant() },
+                ),
+                SimEvent::TakingCover {
+                    unit_id,
+                    callsign,
+                    in_cover,
+                    soldiers,
+                } => (
+                    "taking_cover",
+                    vdict! {
+                        "unit_id" => &(unit_id as i64).to_variant(),
+                        "callsign" => &callsign.to_variant(),
+                        "in_cover" => &(in_cover as i64).to_variant(),
+                        "soldiers" => &(soldiers as i64).to_variant(),
+                    },
+                ),
+                SimEvent::MovingOn { unit_id, callsign } => (
+                    "moving_on",
+                    vdict! {
+                        "unit_id" => &(unit_id as i64).to_variant(),
+                        "callsign" => &callsign.to_variant(),
+                    },
                 ),
             };
             self.signals().sim_event().emit(&GString::from(kind), &data);

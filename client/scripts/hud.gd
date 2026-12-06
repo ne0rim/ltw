@@ -37,6 +37,7 @@ signal dev_mode_requested
 const ORDER_HELP := [
 	["move", "Move · Ctrl+M at crosshair · wheel (Q) · right-click on map"],
 	["fire", "Fire one magazine · Ctrl+F at crosshair · wheel (Q)"],
+	["take_cover", "Take cover from the enemy at the crosshair · Ctrl+G · wheel (Q)"],
 	["formation", "Formation & spacing · wheel (Q)"],
 	["fire_mode", "Fire mode: hold fire · return fire · alert · wheel (Q)"],
 ]
@@ -56,6 +57,7 @@ const CONTROLS := [
 	"Command",
 	"  Ctrl+1/2/3 select section · Ctrl+4 HQ",
 	"  Ctrl+M move here · Ctrl+F fire here",
+	"  Ctrl+G take cover from the enemy at the crosshair",
 	"  Hold Shift with any order: queue it after current orders",
 	"  Hold Q command wheel (orders, formation, spacing)",
 	"Sim",
@@ -294,3 +296,14 @@ func _on_sim_event(kind: String, data: Dictionary) -> void:
 			and data.get("soldier_id", -1) != platoon.player_info.get("id", -2):
 		return
 	_last_sim_event = "%s %s" % [kind, data]
+	# Our units going to ground under fire, and moving on again.
+	if kind in ["taking_cover", "moving_on"] and _is_my_unit(data.get("unit_id", -1)):
+		if kind == "taking_cover":
+			command.last_message = "%s under fire: taking cover (%d of %d in cover)" % [
+				data.callsign, data.in_cover, data.soldiers]
+		else:
+			command.last_message = "%s moving on" % data.callsign
+
+
+func _is_my_unit(unit_id: int) -> bool:
+	return platoon.my_units().any(func(u: Dictionary) -> bool: return u.id == unit_id)

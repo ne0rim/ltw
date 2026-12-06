@@ -39,6 +39,11 @@ pub enum Order {
         facing: f32,
         crouch: bool,
     },
+    /// Every soldier gets into the nearest cover from `threat` (where the
+    /// enemy is): behind a trunk, a rock or sandbags, facing the threat.
+    /// Anyone with no cover near drops where they are. Ends when they're all
+    /// in cover.
+    TakeCover { threat: [f32; 3] },
 }
 
 impl Order {
@@ -48,6 +53,7 @@ impl Order {
             Self::FireAt { .. } => "fire",
             Self::Perimeter { .. } => "perimeter",
             Self::Line { .. } => "line",
+            Self::TakeCover { .. } => "take_cover",
             Self::SetFormation { .. } => "formation",
             Self::SetFireMode { .. } => "fire_mode",
         }
@@ -57,11 +63,23 @@ impl Order {
             Self::MoveTo { target, .. } | Self::FireAt { target } => target,
             Self::Perimeter { centre, .. } => centre,
             Self::Line { from, to, .. } => midpoint(from, to),
+            Self::TakeCover { threat } => threat,
             Self::SetFormation { .. } | Self::SetFireMode { .. } => [0.0; 3],
         }
     }
     /// Orders that walk soldiers somewhere and end when they have all arrived.
     pub fn is_move(&self) -> bool {
+        matches!(
+            self,
+            Self::MoveTo { .. }
+                | Self::Perimeter { .. }
+                | Self::Line { .. }
+                | Self::TakeCover { .. }
+        )
+    }
+    /// Moves that a unit breaks off to take cover when it comes under fire
+    /// (and carries on with once the firing dies down).
+    pub fn halts_under_fire(&self) -> bool {
         matches!(
             self,
             Self::MoveTo { .. } | Self::Perimeter { .. } | Self::Line { .. }
@@ -93,4 +111,22 @@ pub struct CurrentOrder {
     pub order: Option<Order>,
     /// Set once the unit has reported "in position" for its current move.
     pub arrived_reported: bool,
+    /// The tick the order was given (or the move last carried on after
+    /// taking cover).
+    pub given_tick: u64,
+    /// The tick the unit broke off its move to take cover from fire (None =
+    /// not in cover). The order is kept and carried on with later (see
+    /// `systems::orders::take_cover`).
+    pub in_cover_since: Option<u64>,
+}
+
+impl CurrentOrder {
+    /// A fresh order, given on `tick`.
+    pub fn new(order: Order, tick: u64) -> Self {
+        Self {
+            order: Some(order),
+            given_tick: tick,
+            ..Self::default()
+        }
+    }
 }

@@ -2,14 +2,18 @@
 
 use bevy_ecs::entity::Entity;
 use bevy_ecs::resource::Resource;
-use bevy_ecs::system::{Query, ResMut};
+use bevy_ecs::system::{Query, Res, ResMut};
 
-use crate::components::{Controller, Formation, Issuer, MAX_QUEUED, Order, WeaponState};
+use crate::components::{
+    Controller, CurrentOrder, Formation, Issuer, MAX_QUEUED, Order, WeaponState,
+};
 use crate::events::{SimEvent, SimEvents};
+use crate::map::ActiveMap;
 use crate::rng::SimRng;
+use crate::sim::SimClock;
 
 use super::queries::{AiSoldiers, OrderedUnit};
-use super::{fire_at, move_to};
+use super::{fire_at, move_to, take_cover};
 
 /// When an order should start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -48,7 +52,10 @@ pub struct Recipient {
 
 /// Hand each queued order to its order type, record it on the units, and
 /// acknowledge it.
+#[allow(clippy::too_many_arguments)]
 pub fn apply_orders(
+    clock: Res<SimClock>,
+    map: Option<Res<ActiveMap>>,
     mut pending: ResMut<PendingOrders>,
     mut rng: ResMut<SimRng>,
     mut events: ResMut<SimEvents>,
@@ -168,12 +175,17 @@ pub fn apply_orders(
             Order::FireAt { target } => {
                 fire_at::assign(&recipients, target, &mut rng, &mut soldiers, &weapons)
             }
+            Order::TakeCover { threat } => take_cover::assign(
+                &recipients,
+                threat,
+                map.as_deref().map(|m| &m.0),
+                &mut soldiers,
+            ),
         }
 
         for r in &recipients {
             if let Ok(mut u) = units.get_mut(r.entity) {
-                u.current.order = Some(order);
-                u.current.arrived_reported = false;
+                *u.current = CurrentOrder::new(order, clock.tick);
             }
             events.push(SimEvent::OrderAcknowledged {
                 unit_id: r.id,

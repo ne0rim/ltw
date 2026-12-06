@@ -5,12 +5,17 @@
 //! - `HoldFire`  : never fire on their own (an explicit fire order still
 //!   goes through: "hold fire unless ordered").
 //! - `ReturnFire`: once the unit is fired on, soldiers who can see an enemy
-//!   fire back. Soldiers not on a move order crouch and get behind the
-//!   nearest cover (rock, tree, sandbags) on the far side from the shooter.
+//!   fire back.
 //! - `Alert`     : fire at any enemy they can see in range.
 //!
 //! The mode is the unit's standing rule, so it holds through moves: a unit
 //! on Alert shoots while it walks (less accurately).
+//!
+//! **Cover.** Whatever the fire mode, soldiers of a unit that's been fired on
+//! and isn't on a move get down and, if they aren't covered from the
+//! shooter, move behind the nearest cover that is (a tree trunk, a rock,
+//! sandbags: `tactics::cover`). A unit fired on while moving breaks off its
+//! move to take cover (`systems::orders::take_cover`).
 //!
 //! **Spotting.** A soldier sees an enemy within `SIGHT_MAX_M` if nothing on
 //! the map is in the way and the enemy is within their *detection range*:
@@ -29,11 +34,11 @@ use crate::ballistics;
 use crate::components::{
     Activity, CurrentOrder, FireControl, FireMode, GoalFacing, LifeState, Members, MoveGoal, Order,
     PlayerControlled, Role, Side, Soldier, Stance, Suppression, Transform, Unit, Velocity,
-    yaw_towards,
 };
-use crate::map::{ActiveMap, MapDef, ObjectKind};
+use crate::map::{ActiveMap, MapDef};
 use crate::rng::SimRng;
 use crate::sim::SimClock;
+use crate::tactics::cover::{find_cover, is_covered};
 use crate::tactics::ground::{clear_sight, concealed, flat};
 
 /// Tuning for spotting and engaging. They'll move into data files later.
@@ -61,10 +66,8 @@ pub mod tuning {
     /// Rounds a rifleman fires before looking again; a gunner's burst.
     pub const RIFLE_ROUNDS: u32 = 3;
     pub const GUNNER_ROUNDS: u32 = 9;
-    /// Under fire, soldiers look for cover this close to them (m)...
+    /// Under fire, soldiers look for cover this close to them (m).
     pub const COVER_SEEK_M: f32 = 15.0;
-    /// ...and get this far behind it (m).
-    pub const BEHIND_COVER_M: f32 = 0.9;
 }
 
 /// Eye height above the feet in each stance (m).
@@ -198,25 +201,29 @@ pub fn engage(
         };
 
         for m in &members.0 {
+            let Ok(id) = soldiers.get(*m).map(|s| s.soldier.id) else {
+                continue;
+            };
+            // Each soldier looks on their own tick.
+            let looks = (clock.tick + id as u64).is_multiple_of(tuning::LOOK_EVERY_TICKS);
+            let cover_from = threat.filter(|_| looks && !moving).map(|(_, from)| from);
+            let taken = match cover_from {
+                Some(_) => taken_spots(&soldiers, &members.0, *m),
+                None => Vec::new(),
+            };
             let Ok(mut s) = soldiers.get_mut(*m) else {
                 continue;
             };
             if matches!(*s.life, LifeState::Dead | LifeState::Incapacitated) {
                 continue;
             }
-            // Return fire: get down, and into cover if not on the move.
-            if *mode == FireMode::ReturnFire
-                && let Some((_, from)) = threat
-                && !moving
+            // Fired on: get down, and into cover if not on the move.
+            if let Some(from) = cover_from
                 && s.goal.0.is_none()
             {
-                take_cover(&mut s, from, map);
+                take_cover(&mut s, from, map, &taken);
             }
-            if on_fire_mission {
-                continue;
-            }
-            // Each soldier looks on their own tick.
-            if !(clock.tick + s.soldier.id as u64).is_multiple_of(tuning::LOOK_EVERY_TICKS) {
+            if on_fire_mission || !looks {
                 continue;
             }
             if !allowed {
@@ -317,9 +324,10 @@ fn can_spot(map: Option<&MapDef>, eye: [f32; 3], d: f32, p: &Seen) -> bool {
     map.is_none_or(|m| clear_sight(m, eye, body))
 }
 
-/// Under fire: crouch (or lie down if badly suppressed), and if there's cover
-/// close by, move behind it, away from `from`, facing the threat.
-fn take_cover(s: &mut RiflemanItem, from: [f32; 3], map: Option<&MapDef>) {
+/// Under fire: crouch (or lie down if badly suppressed), and unless already
+/// covered from `from`, move behind the nearest cover that is, facing the
+/// threat. Spots in `taken` belong to mates.
+fn take_cover(s: &mut RiflemanItem, from: [f32; 3], map: Option<&MapDef>, taken: &[[f32; 3]]) {
     let want = if s.suppression.0 > 0.5 {
         Stance::Prone
     } else {
@@ -330,44 +338,29 @@ fn take_cover(s: &mut RiflemanItem, from: [f32; 3], map: Option<&MapDef>) {
     }
     let here = s.transform.position;
     let Some(map) = map else { return };
-    if covered(map, here, from) {
+    if is_covered(map, here, *s.stance, from) {
         return;
     }
-    let spot = map
-        .objects_within(here, tuning::COVER_SEEK_M)
-        .into_iter()
-        .filter(|(_, o)| {
-            matches!(
-                o.kind,
-                ObjectKind::Boulder | ObjectKind::Tree | ObjectKind::Barricade
-            )
-        })
-        .map(|(_, o)| {
-            // Behind the object, on the far side from the shooter.
-            let (dx, dz) = (o.position[0] - from[0], o.position[2] - from[2]);
-            let len = (dx * dx + dz * dz).sqrt().max(0.01);
-            let back = o.length_m.max(o.thickness_m) * 0.5 + tuning::BEHIND_COVER_M;
-            [
-                o.position[0] + dx / len * back,
-                o.position[1],
-                o.position[2] + dz / len * back,
-            ]
-        })
-        .min_by(|a, b| flat(here, *a).total_cmp(&flat(here, *b)));
-    if let Some(p) = spot {
-        let (dx, dz) = (from[0] - p[0], from[2] - p[2]);
-        s.goal.0 = Some(p);
-        s.goal_facing.0 = Some(yaw_towards(dx, dz));
+    if let Some(spot) = find_cover(map, here, from, tuning::COVER_SEEK_M, taken) {
+        s.goal.0 = Some(spot.at);
+        s.goal_facing.0 = Some(spot.facing);
+        if spot.stance == Stance::Prone {
+            *s.stance = Stance::Prone;
+        }
         *s.activity = Activity::Moving;
     }
 }
 
-/// Is a soldier at `here` already behind something from `from`? (An object
-/// within a couple of metres, between them and the shooter.)
-fn covered(map: &MapDef, here: [f32; 3], from: [f32; 3]) -> bool {
-    let (tx, tz) = (from[0] - here[0], from[2] - here[2]);
-    map.objects_within(here, 2.5).into_iter().any(|(_, o)| {
-        let (ox, oz) = (o.position[0] - here[0], o.position[2] - here[2]);
-        o.kind != ObjectKind::AmmoBox && ox * tx + oz * tz > 0.0
-    })
+/// Where a soldier's mates are, or are heading: spots they have.
+fn taken_spots(
+    soldiers: &Query<Rifleman, (With<Soldier>, Without<PlayerControlled>)>,
+    members: &[Entity],
+    me: Entity,
+) -> Vec<[f32; 3]> {
+    members
+        .iter()
+        .filter(|m| **m != me)
+        .filter_map(|m| soldiers.get(*m).ok())
+        .map(|s| s.goal.0.unwrap_or(s.transform.position))
+        .collect()
 }

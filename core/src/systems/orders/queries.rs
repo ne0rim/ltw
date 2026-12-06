@@ -9,7 +9,7 @@ use bevy_ecs::system::Query;
 use crate::components::{
     Activity, Controller, CurrentOrder, FireControl, FireMode, Formation, FormationSlot,
     GoalFacing, Inventory, LifeState, Members, MoveGoal, OrderQueue, PlayerControlled, SquadMember,
-    Stance, Transform, Unit,
+    Stance, Suppression, Transform, Unit,
 };
 
 /// A unit (platoon or section) and the order it is carrying out.
@@ -40,6 +40,7 @@ pub struct OrderedSoldier {
     pub inventory: Option<&'static Inventory>,
     pub life: &'static LifeState,
     pub stance: &'static mut Stance,
+    pub suppression: Option<&'static Suppression>,
 }
 
 /// Every AI soldier (orders never touch the player-controlled one).

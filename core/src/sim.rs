@@ -163,6 +163,7 @@ impl Sim {
                 systems::orders::fire_control,
                 systems::combat::resolve_shots,
                 systems::combat::recover_from_suppression,
+                systems::orders::react_to_fire,
                 systems::orders::report_fire_complete,
                 systems::orders::report_in_position,
                 systems::player::watch_player_movement,
@@ -690,7 +691,7 @@ impl Sim {
                     soldier_ids: members.iter().filter_map(|e| soldier_id(*e)).collect(),
                     child_unit_ids: members.iter().filter_map(|e| unit_id(*e)).collect(),
                     order: current.order,
-                    status: unit_status(world, &members, current.order),
+                    status: unit_status(world, &members, current),
                     rounds: members.iter().map(|e| soldier_rounds(world, *e)).sum(),
                 },
             )
@@ -1074,20 +1075,32 @@ fn soldier_rounds(world: &World, soldier: Entity) -> u32 {
     loaded + inv.reserve_rounds()
 }
 
-fn unit_status(world: &World, members: &[Entity], order: Option<Order>) -> &'static str {
+fn unit_status(world: &World, members: &[Entity], current: CurrentOrder) -> &'static str {
     // Only AI soldiers carry out orders (the player moves themselves).
     let ai: Vec<Entity> = members
         .iter()
         .copied()
         .filter(|e| world.get::<PlayerControlled>(*e).is_none())
         .collect();
-    match order {
+    let moving = || {
+        ai.iter()
+            .any(|e| world.get::<MoveGoal>(*e).is_some_and(|g| g.0.is_some()))
+    };
+    if current.in_cover_since.is_some() {
+        // Broke off a move under fire.
+        return "taking cover";
+    }
+    match current.order {
         None => "idle",
+        Some(Order::TakeCover { .. }) => {
+            if moving() {
+                "taking cover"
+            } else {
+                "in cover"
+            }
+        }
         Some(Order::MoveTo { .. } | Order::Perimeter { .. } | Order::Line { .. }) => {
-            if ai
-                .iter()
-                .any(|e| world.get::<MoveGoal>(*e).is_some_and(|g| g.0.is_some()))
-            {
+            if moving() {
                 "moving"
             } else {
                 "in position"

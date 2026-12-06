@@ -9,6 +9,9 @@
 //!   walking, "in position"; the order ends when everyone has arrived
 //! - `fire_at` : `Order::FireAt` - fire missions and shooting;
 //!   each soldier fires one magazine's worth, then the order ends
+//! - `take_cover`: `Order::TakeCover` - everyone behind the nearest cover
+//!   from a threat; and units on the move break off into cover when fired
+//!   on, then carry on once it's quiet
 //! - `reload`  : AI soldiers change magazines whenever their rifle is empty
 //! - `queries` : named queries shared by the order systems
 //!
@@ -22,11 +25,13 @@ mod fire_at;
 mod move_to;
 mod queries;
 mod reload;
+mod take_cover;
 
 pub use apply::{OrderRequest, PendingOrders, When, apply_orders, start_queued_orders};
 pub use fire_at::{fire_control, report_fire_complete};
 pub use move_to::{move_soldiers, report_in_position};
 pub use reload::reload_weapons;
+pub use take_cover::react_to_fire;
 
 /// Tuning values for orders. They'll move into data files later.
 pub mod tuning {

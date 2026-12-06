@@ -59,13 +59,15 @@ ltw/
                             (player, soldier, weapon, unit, platoon)
       systems/              Per-tick logic
         command/            AI commanders: missions, platoon and section plans
-        orders/             Apply, move, fire, reload, report in position
+        orders/             Apply, move, fire, take cover, reload, report
         combat.rs           Resolve shots: hits, kills, suppression
-        engage.rs           Fire modes: spot the enemy and fire on your own
+        engage.rs           Fire modes: spot the enemy and fire on your own,
+                            take cover when fired on
         player.rs           Watch the player-controlled soldier
         terrain.rs          Keep soldiers on the ground
       tactics/              Reading the ground: cover, enemy sight, covered
-                            routes, fire base and assault sites
+                            routes, fire base and assault sites, a
+                            soldier's cover from a threat
       map/                  Map definitions, terrain heights, objects, index
       ballistics.rs         Accuracy, bullet paths, hit tests
       formation.rs          Formation shapes and member positions
@@ -128,12 +130,20 @@ Mission     "Assault and capture the hilltop"    (what the unit is told)
 Objectives  approach -> clear -> capture          (worked out by the AI)
 Task/Plan   the commander picks a playbook and gives each sub-unit a task
             (fire base here, flank there)
-Orders      move, fire, formation, fire mode      (what soldiers carry out)
+Orders      move, fire, take cover, formation,    (what soldiers carry out)
+            fire mode
 ```
 
 Playbooks include harbour, linear and all-round defence, fire base and
 assault, two up, bounding advance, patrol and withdraw. The `tactics` module
 chooses covered routes and fire base and assault positions from the ground.
+
+**Cover.** Tree trunks, boulders and sandbags stop rounds. A soldier taking
+cover gets behind whichever is nearest and actually blocks the line of fire
+from the enemy (`tactics::cover`). This happens on a take-cover order, when
+a halted unit is fired on, and when a unit on the move is fired on: it
+breaks off its move, takes cover, shoots back as its fire mode allows, and
+carries on once the firing has died down (`systems::orders::take_cover`).
 
 **Maps.** A map is a folder in `core/data/maps/<id>/`, embedded into the core
 when it is built (list new maps in `MAP_FILES` in `core/src/data.rs`). The
@@ -167,7 +177,8 @@ them there.
 | T | Tactical map (right-click on it to move the selected units) |
 | Ctrl+1/2/3, Ctrl+4 | Select 1/2/3 Section, Platoon HQ |
 | Ctrl+M / Ctrl+F | Selected units move / fire at the crosshair |
-| Hold Q | Command wheel: orders, formations, fire modes |
+| Ctrl+G | Selected units take cover from the enemy at the crosshair |
+| Hold Q | Command wheel: orders (incl. take cover), formations, fire modes |
 | Shift (with an order) | Queue it after the current orders |
 | Ctrl+Alt+1 | Dev mode: bird's-eye camera, AI commands your platoon |
 | Ctrl+Alt+2 / Ctrl+Alt+3 | Controls panel / game panel |

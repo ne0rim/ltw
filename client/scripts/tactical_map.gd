@@ -157,10 +157,14 @@ func _queue_ends() -> Array:
 	return out
 
 
-## A move (ring) or fire (cross) mark at a map point.
+## A move (ring), fire (cross) or take cover (triangle toward the enemy
+## point) mark at a map point.
 func _order_mark(m: Control, at: Vector2, order: String, c: Color) -> void:
 	if order == "move":
 		m.draw_arc(at, 6.0, 0.0, TAU, 20, c, 2.0)
+	elif order == "take_cover":
+		m.draw_polyline(PackedVector2Array([at + Vector2(-6, 5), at + Vector2(0, -6),
+			at + Vector2(6, 5), at + Vector2(-6, 5)]), c, 2.0)
 	elif order == "fire":
 		m.draw_line(at + Vector2(-6, -6), at + Vector2(6, 6), c, 2.0)
 		m.draw_line(at + Vector2(-6, 6), at + Vector2(6, -6), c, 2.0)

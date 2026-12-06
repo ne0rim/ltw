@@ -18,7 +18,10 @@
 //! player's platoon) starts in the south-west corner, about 1050 m from the
 //! summit, with an ammo box behind it. Woods, lone trees and boulders are
 //! scattered over the map, kept off the starts, the barricades and the
-//! summit's field of fire.
+//! summit's field of fire. The slopes are more wooded than the low ground,
+//! and a forest winds up the south-west slope from near Blue's start to the
+//! edge of the summit's field of fire: a covered way up, with trunks thick
+//! enough to hide a soldier.
 
 use std::f32::consts::PI;
 use std::fs;
@@ -65,7 +68,29 @@ const WOODS_EDGE: (f32, f32) = (0.55, 0.75);
 /// Chance of a lone tree in open ground.
 const LONE_TREE_CHANCE: f32 = 0.012;
 const TREE_HEIGHT: (f32, f32) = (8.0, 18.0);
-const TRUNK_DIAMETER: (f32, f32) = (0.3, 0.7);
+/// Most trunks are wider than a soldier (0.5 m), so they're cover.
+const TRUNK_DIAMETER: (f32, f32) = (0.45, 0.9);
+/// On the hill's slopes (between these heights, m) woods start this much
+/// lower on the woods noise, so there are more of them.
+const SLOPE_BAND_M: (f32, f32) = (12.0, 92.0);
+const SLOPE_WOODS_BONUS: f32 = 0.12;
+/// The forest up the hill: its middle line runs out from the summit along
+/// this compass bearing, from `FOREST_FROM_M` to `FOREST_TO_M` out, winding
+/// up to `FOREST_WIND_M` either side (over `FOREST_WIND_WAVE_M`). It's
+/// `FOREST_HALF_WIDTH_M` wide either side of that line, thinning out over
+/// `FOREST_EDGE_M`.
+const FOREST_BEARING: f32 = 215.0;
+const FOREST_FROM_M: f32 = 95.0;
+const FOREST_TO_M: f32 = 930.0;
+const FOREST_WIND_M: f32 = 70.0;
+const FOREST_WIND_WAVE_M: f32 = 260.0;
+const FOREST_HALF_WIDTH_M: f32 = 55.0;
+const FOREST_EDGE_M: f32 = 30.0;
+/// In the forest a second tree is tried in each `TREE_SPACING_M` cell (on a
+/// grid offset by half a cell), kept with this chance at the forest's
+/// middle, but never closer than `TRUNK_GAP_M` to another trunk.
+const FOREST_EXTRA_CHANCE: f32 = 0.85;
+const TRUNK_GAP_M: f32 = 3.0;
 const CANOPY_RADIUS: (f32, f32) = (2.5, 5.0);
 /// Boulders: how many, and their size across (m).
 const BOULDERS: usize = 350;
@@ -229,12 +254,31 @@ fn in_clear(x: f32, z: f32, clear: &[([f32; 2], f32)]) -> bool {
 }
 
 /// Woods and lone trees: one attempt per `TREE_SPACING_M` cell, jittered,
-/// kept with a chance set by the woods noise.
+/// kept with a chance set by the woods noise (higher on the hill's slopes
+/// and in the forest up it). Then a second, offset pass thickens the forest.
 fn trees(field: &Heightfield, clear: &[([f32; 2], f32)]) -> Vec<MapObject> {
     let mut rng = SimRng::new(2024);
     let range = |r: (f32, f32), rng: &mut SimRng| r.0 + (r.1 - r.0) * rng.unit();
     let half = SIZE_M * 0.5 - 4.0;
     let cells = (SIZE_M / TREE_SPACING_M) as i32;
+    let tree = |x: f32, z: f32, rng: &mut SimRng| {
+        let (height, trunk, canopy) = (
+            range(TREE_HEIGHT, rng),
+            range(TRUNK_DIAMETER, rng),
+            range(CANOPY_RADIUS, rng),
+        );
+        let (facing, variant) = (rng.unit() * 360.0, rng.below(VARIANTS as u32) as u8);
+        MapObject {
+            kind: ObjectKind::Tree,
+            position: [x, field.height_at(x, z), z],
+            facing_deg: facing,
+            length_m: trunk,
+            height_m: height,
+            thickness_m: trunk,
+            variant,
+            canopy_m: canopy,
+        }
+    };
     let mut out = Vec::new();
     for cz in 0..cells {
         for cx in 0..cells {
@@ -242,36 +286,85 @@ fn trees(field: &Heightfield, clear: &[([f32; 2], f32)]) -> Vec<MapObject> {
             // reshuffle the whole map.
             let jitter = [rng.unit(), rng.unit()];
             let keep = rng.unit();
-            let (height, trunk, canopy) = (
-                range(TREE_HEIGHT, &mut rng),
-                range(TRUNK_DIAMETER, &mut rng),
-                range(CANOPY_RADIUS, &mut rng),
-            );
-            let (facing, variant) = (rng.unit() * 360.0, rng.below(VARIANTS as u32) as u8);
+            let candidate = tree(0.0, 0.0, &mut rng);
             let x = -half + (cx as f32 + jitter[0]) * TREE_SPACING_M;
             let z = -half + (cz as f32 + jitter[1]) * TREE_SPACING_M;
             if x.abs() > half || z.abs() > half || in_clear(x, z, clear) {
                 continue;
             }
             let woods = value_noise(x / WOODS_WAVE_M, z / WOODS_WAVE_M, 10) * 0.5 + 0.5;
-            let t = ((woods - WOODS_EDGE.0) / (WOODS_EDGE.1 - WOODS_EDGE.0)).clamp(0.0, 1.0);
-            let chance = LONE_TREE_CHANCE + smooth(t) * 0.9;
+            let on_slope = (SLOPE_BAND_M.0..SLOPE_BAND_M.1).contains(&hill(x, z));
+            let edge = if on_slope {
+                (
+                    WOODS_EDGE.0 - SLOPE_WOODS_BONUS,
+                    WOODS_EDGE.1 - SLOPE_WOODS_BONUS,
+                )
+            } else {
+                WOODS_EDGE
+            };
+            let t = ((woods - edge.0) / (edge.1 - edge.0)).clamp(0.0, 1.0);
+            let chance = (LONE_TREE_CHANCE + smooth(t) * 0.9).max(forest(x, z) * 0.95);
             if keep >= chance {
                 continue;
             }
             out.push(MapObject {
-                kind: ObjectKind::Tree,
                 position: [x, field.height_at(x, z), z],
-                facing_deg: facing,
-                length_m: trunk,
-                height_m: height,
-                thickness_m: trunk,
-                variant,
-                canopy_m: canopy,
+                ..candidate
             });
         }
     }
+
+    // Thicken the forest: a second tree per cell, half a cell over.
+    let mut rng = SimRng::new(2025);
+    let mut extra = Vec::new();
+    for cz in 0..cells {
+        for cx in 0..cells {
+            let jitter = [rng.unit(), rng.unit()];
+            let keep = rng.unit();
+            let candidate = tree(0.0, 0.0, &mut rng);
+            let x = -half + (cx as f32 + 0.5 + jitter[0]) * TREE_SPACING_M;
+            let z = -half + (cz as f32 + 0.5 + jitter[1]) * TREE_SPACING_M;
+            if x.abs() > half || z.abs() > half || in_clear(x, z, clear) {
+                continue;
+            }
+            if keep >= forest(x, z) * FOREST_EXTRA_CHANCE {
+                continue;
+            }
+            let crowded = out.iter().chain(extra.iter()).any(|o: &MapObject| {
+                (o.position[0] - x).powi(2) + (o.position[2] - z).powi(2) < TRUNK_GAP_M.powi(2)
+            });
+            if crowded {
+                continue;
+            }
+            extra.push(MapObject {
+                position: [x, field.height_at(x, z), z],
+                ..candidate
+            });
+        }
+    }
+    out.extend(extra);
     out
+}
+
+/// How much a spot is in the forest up the hill: 1 inside, falling to 0 at
+/// its edges and ends.
+fn forest(x: f32, z: f32) -> f32 {
+    // Along the forest's line (distance out from the summit) and across it.
+    let rad = FOREST_BEARING.to_radians();
+    let out_dir = [rad.sin(), -rad.cos()];
+    let side_dir = [-out_dir[1], out_dir[0]];
+    let (dx, dz) = (x - SUMMIT[0], z - SUMMIT[1]);
+    let along = dx * out_dir[0] + dz * out_dir[1];
+    let across = dx * side_dir[0] + dz * side_dir[1];
+    if !(FOREST_FROM_M..FOREST_TO_M).contains(&along) {
+        return 0.0;
+    }
+    let wind = FOREST_WIND_M * value_noise(along / FOREST_WIND_WAVE_M, 0.5, 42);
+    let off = (across - wind).abs() - FOREST_HALF_WIDTH_M;
+    let side = 1.0 - smooth((off / FOREST_EDGE_M).clamp(0.0, 1.0));
+    // Ragged ends rather than a straight cut.
+    let ends = ((along - FOREST_FROM_M) / 25.0).min((FOREST_TO_M - along) / 60.0);
+    side * smooth(ends.clamp(0.0, 1.0))
 }
 
 /// Boulders scattered at random, a quarter sunk into the ground.

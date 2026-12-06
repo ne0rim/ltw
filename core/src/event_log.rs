@@ -78,6 +78,8 @@ fn key(event: &SimEvent) -> (&'static str, String) {
             ("soldier_killed", format!("soldier {soldier_id}"))
         }
         SimEvent::OutOfAmmo { soldier_id } => ("out_of_ammo", format!("soldier {soldier_id}")),
+        SimEvent::TakingCover { callsign, .. } => ("taking_cover", callsign.clone()),
+        SimEvent::MovingOn { callsign, .. } => ("moving_on", callsign.clone()),
     }
 }
 

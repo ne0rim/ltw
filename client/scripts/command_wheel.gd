@@ -17,8 +17,9 @@ extends Control
 ## doesn't fire.
 
 ## Inner ring: (id, label).
-const ACTIONS := [["move", "Move here"], ["fire", "Fire here"], ["alert", "Alert"],
-	["return_fire", "Return fire"], ["hold_fire", "Hold fire"], ["spacing", ""]]
+const ACTIONS := [["move", "Move here"], ["fire", "Fire here"],
+	["take_cover", "Take cover"], ["alert", "Alert"], ["return_fire", "Return fire"],
+	["hold_fire", "Hold fire"], ["spacing", ""]]
 ## Inner-ring actions that set the fire mode.
 const FIRE_MODES := ["hold_fire", "return_fire", "alert"]
 const FORMATION_LABELS := {
@@ -112,6 +113,9 @@ func _execute(option: Array, after: bool) -> void:
 			command.order_move_to(_target, _facing, after)
 		["action", "fire"]:
 			command.order_fire_at_point(_target, after)
+		["action", "take_cover"]:
+			# The point under the crosshair is where the enemy is.
+			command.order_take_cover_from(_target, after)
 		["action", "spacing"]:
 			command.order_formation(current[0], _other_spacing(current[1]), after)
 		["action", var mode] when mode in FIRE_MODES:

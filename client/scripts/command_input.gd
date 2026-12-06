@@ -6,6 +6,8 @@ extends Node3D
 ##   Ctrl+1/2/3 = toggle 1/2/3 Section, Ctrl+4 = toggle Platoon HQ
 ##   Ctrl+M     = selected units move to the point under the crosshair
 ##   Ctrl+F     = selected units fire at the point under the crosshair
+##   Ctrl+G     = selected units take cover from the enemy at the point
+##                under the crosshair (behind trees, rocks, sandbags)
 ##   Hold Q     = command wheel (see CommandWheel)
 ##   Shift      = held while giving any order: queue it after the units'
 ##                current orders instead of replacing them
@@ -53,6 +55,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("order_fire"):
 		order_fire()
+		get_viewport().set_input_as_handled()
+	elif event.is_action_pressed("order_take_cover"):
+		order_take_cover()
 		get_viewport().set_input_as_handled()
 
 
@@ -118,6 +123,20 @@ func order_fire_at_point(target: Vector3, after := false) -> void:
 		return
 	sim.order_fire_at(selected, target, after)
 	_order_feedback("fire", target, after)
+
+
+func order_take_cover() -> void:
+	order_take_cover_from(aim_point(), queueing())
+
+
+## Order the selected units into cover from an enemy at `threat` (a point on
+## the ground): each soldier gets behind the nearest tree, rock or sandbags on
+## the far side from it. Now, or `after` their current orders.
+func order_take_cover_from(threat: Vector3, after := false) -> void:
+	if not _check_selection("take_cover"):
+		return
+	sim.order_take_cover(selected, threat, after)
+	_order_feedback("take_cover", threat, after)
 
 
 ## Set the selected units' fire mode ("hold_fire", "return_fire", "alert"):

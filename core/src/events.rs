@@ -104,6 +104,16 @@ pub enum SimEvent {
     },
     /// A soldier has fired their last magazine.
     OutOfAmmo { soldier_id: u32 },
+    /// A unit on the move came under fire and broke off to take cover,
+    /// `in_cover` of its soldiers found some (the rest went to ground).
+    TakingCover {
+        unit_id: u32,
+        callsign: String,
+        in_cover: u32,
+        soldiers: u32,
+    },
+    /// A unit that took cover from fire carries on with its move.
+    MovingOn { unit_id: u32, callsign: String },
 }
 
 /// Outbox of events produced this tick and not yet collected by the client.
