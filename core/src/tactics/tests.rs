@@ -1,14 +1,13 @@
-//! Tests for reading the ground: routes keep out of sight, the approach hides
-//! the form-up point, attacks come from two directions.
+//! Tests for reading the ground: routes keep out of sight, attacks come from
+//! two directions, soldiers find cover behind trunks, rocks and walls.
 
-use crate::components::Area;
 use crate::map::{MapDef, MapObject, ObjectKind};
 use crate::rng::SimRng;
 
 use super::ground::{Ground, flat};
 use super::route::simplify;
 use super::sites::{angle_between, bearing};
-use super::{attack_sites, choose_approach, covered_route, weights};
+use super::{attack_sites, covered_route, weights};
 
 fn flat_map(objects: Vec<MapObject>) -> MapDef {
     let mut map = MapDef {
@@ -87,38 +86,6 @@ fn cover_and_canopy_are_read_from_the_objects() {
         "{under}"
     );
     assert_eq!(ground.exposure_of([0.0, 0.0, 0.0]), 1.0);
-}
-
-#[test]
-fn the_approach_forms_up_where_the_area_cannot_see() {
-    let area = Area {
-        name: "the copse".into(),
-        centre: [0.0; 3],
-        radius: 40.0,
-    };
-    let from = [0.0, 0.0, 550.0];
-    // Open ground: straight down the line, 240 m out.
-    let a = choose_approach(Some(&flat_map(Vec::new())), from, &area, &[]).unwrap();
-    assert!(
-        a.form_up[0].abs() < 0.01 && (a.form_up[2] - 240.0).abs() < 0.01,
-        "{:?}",
-        a.form_up
-    );
-
-    // A wall hides the point 15 degrees round: worth the longer walk.
-    let map = flat_map(vec![MapObject {
-        facing_deg: 180.0,
-        ..wall(-31.0, 116.0, 20.0, 4.0)
-    }]);
-    let a = choose_approach(Some(&map), from, &area, &[]).unwrap();
-    assert!(a.form_up[0] < -50.0, "{:?}", a.form_up);
-    let ground = Ground::new(&map, &[[0.0; 3]]);
-    assert!(ground.exposure_of(a.form_up) < 0.01);
-    assert!(a.facing.abs() < 0.5, "faces the area: {}", a.facing);
-    assert_eq!(a.route.points().last(), Some(&a.form_up));
-
-    // Already close: no approach needed.
-    assert!(choose_approach(Some(&map), [0.0, 0.0, 200.0], &area, &[]).is_none());
 }
 
 #[test]

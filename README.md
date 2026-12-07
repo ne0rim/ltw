@@ -127,7 +127,7 @@ the same checks as the player's. A unit's work is layered:
 
 ```
 Mission     "Assault and capture the hilltop"    (what the unit is told)
-Objectives  approach -> clear -> capture          (worked out by the AI)
+Objectives  clear -> capture                      (worked out by the AI)
 Task/Plan   the commander picks a playbook and gives each sub-unit a task
             (fire base here, flank there)
 Orders      move, fire, take cover, formation,    (what soldiers carry out)
@@ -137,6 +137,19 @@ Orders      move, fire, take cover, formation,    (what soldiers carry out)
 Playbooks include harbour, linear and all-round defence, fire base and
 assault, two up, bounding advance, patrol and withdraw. The `tactics` module
 chooses covered routes and fire base and assault positions from the ground.
+An attack is planned as soon as the mission starts: every section sets off
+from where it is for its own part (fire base, flank), with no form-up point
+for the whole platoon first.
+
+**Dev mode** (Ctrl+Alt+1) hands your platoon to the AI. Sections still
+carrying out orders you gave them, including queued ones, finish them first,
+then take their part in the AI's plan.
+
+**Edit mode.** In dev mode the tactical map (T) is an editor. Click a soldier
+of either side to select their section (Shift+click adds or removes one,
+Alt+click takes the whole platoon), then right-click to put them down there
+at once (`Sim::dev_place_units`). They keep their formation, face away from
+where they were, drop their orders, and their AI platoon makes a fresh plan.
 
 **Cover.** Tree trunks, boulders and sandbags stop rounds. A soldier taking
 cover gets behind whichever is nearest and actually blocks the line of fire
@@ -181,6 +194,7 @@ them there.
 | Hold Q | Command wheel: orders (incl. take cover), formations, fire modes |
 | Shift (with an order) | Queue it after the current orders |
 | Ctrl+Alt+1 | Dev mode: bird's-eye camera, AI commands your platoon |
+| T in dev mode | Edit mode map: click select (Shift add, Alt platoon), right-click place |
 | Ctrl+Alt+2 / Ctrl+Alt+3 | Controls panel / game panel |
 
 ## Conventions

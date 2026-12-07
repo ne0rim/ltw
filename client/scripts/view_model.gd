@@ -56,6 +56,11 @@ var _sockets := {}
 var _flash_light: OmniLight3D
 var _flash_mesh: MeshInstance3D
 var _flash_left := 0.0
+var _optic: OpticOverlay
+var _optic_view: SubViewport
+var _optic_cam: Camera3D
+## The optic's camera skips everything closer than this (the rifle and arms).
+const OPTIC_NEAR := 1.0
 
 var _aim_t := 0.0
 var _sprint_t := 0.0
@@ -92,6 +97,24 @@ func _ready() -> void:
 	_arms.name = "Arms"
 	_arms.position = shoulder_offset
 	add_child(_arms)
+	var layer := CanvasLayer.new()
+	layer.name = "OpticLayer"
+	layer.layer = -1   # under the HUD
+	add_child(layer)
+	_optic = OpticOverlay.new()
+	_optic.visible = false
+	layer.add_child(_optic)
+	# The magnified picture: a second camera looking where the eye looks,
+	# rendered into a small texture that is drawn inside the lens.
+	_optic_view = SubViewport.new()
+	_optic_view.name = "OpticView"
+	_optic_view.size = Vector2i(256, 256)
+	_optic_view.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	add_child(_optic_view)
+	_optic_cam = Camera3D.new()
+	_optic_cam.near = OPTIC_NEAR
+	_optic_view.add_child(_optic_cam)
+	_optic.picture = _optic_view.get_texture()
 	if data:
 		equip(data)
 
@@ -119,6 +142,10 @@ func equip(new_data: WeaponViewData) -> void:
 	ammo = data.magazine_size
 	mode_index = 0
 	_apply_selector()
+	_optic.reticle_color = data.optic_reticle_color
+	_optic.post_color = data.optic_post_color
+	if _player:
+		_player.weapon_ads_sensitivity = data.ads_sensitivity
 
 
 func fire_mode() -> String:
@@ -148,6 +175,7 @@ func _process(delta: float) -> void:
 	_pivot.transform = _compute_pose()
 	if _camera:
 		_camera.fov = lerpf(_base_fov, data.ads_fov, smoothstep(0.0, 1.0, _aim_t))
+	_update_optic()
 	_update_flash(delta)
 	_pose_hands()
 	_mouse = Vector2.ZERO
@@ -364,10 +392,39 @@ func _compute_pose() -> Transform3D:
 	return Transform3D(Basis(), offset_pos) * pose * around_grip
 
 
-## Pose that lines the rear aperture and front post up with the eye.
+## Through an optic: the rifle stays in view and the lens (where the
+## eyepiece is on screen) shows the world magnified, with the reticle. The
+## picture fades in as the sight comes up to the eye.
+func _update_optic() -> void:
+	var lens: Node3D = _sockets.get(data.ads_rear_socket)
+	var on := data.optic_magnification > 0.0 and data.optic_overlay and _aim_t > 0.5 \
+		and lens != null and _camera != null
+	_optic.visible = on
+	_optic_view.render_target_update_mode = SubViewport.UPDATE_ALWAYS if on else SubViewport.UPDATE_DISABLED
+	if not on:
+		return
+	var at := lens.global_position
+	if _camera.is_position_behind(at):
+		_optic.visible = false
+		return
+	var centre := _camera.unproject_position(at)
+	var edge := _camera.unproject_position(at + _camera.global_basis.y * data.optic_lens_radius)
+	var radius := centre.distance_to(edge)
+	_optic.lens_center = centre
+	_optic.lens_radius = radius
+	_optic.modulate.a = smoothstep(0.5, 0.9, _aim_t)
+	# Render about as many pixels as the lens covers on screen.
+	var px := clampi(int(radius * 2.0), 64, 1024)
+	if absi(_optic_view.size.x - px) > 16:
+		_optic_view.size = Vector2i(px, px)
+	_optic_cam.global_transform = _camera.global_transform
+	_optic_cam.fov = data.optic_fov(_base_fov, radius * 2.0, get_viewport().get_visible_rect().size.y)
+
+
+## Pose that lines the sight's rear and front sockets up with the eye.
 func _ads_pose() -> Transform3D:
-	var rear: Node3D = _sockets.get("socket_rear_aperture")
-	var front: Node3D = _sockets.get("socket_front_post")
+	var rear: Node3D = _sockets.get(data.ads_rear_socket)
+	var front: Node3D = _sockets.get(data.ads_front_socket)
 	if not rear or not front:
 		return Transform3D(Basis(), data.hip_position)
 	var rp := _socket_pos(rear)

@@ -40,12 +40,6 @@ pub const COVER_PROTECTS: f32 = 0.5;
 /// Each metre climbed costs this many metres of walking.
 pub const CLIMB_PER_M: f32 = 3.0;
 
-// ---------------------------------------------------------------- the approach
-
-/// A form-up point the enemy can see costs this much extra (scaled by how
-/// many watchers see it).
-pub const FUP_SEEN: f32 = 400.0;
-
 // ---------------------------------------------------------------- fire bases
 
 /// Value of a fire base that can see every enemy on the objective (a fire

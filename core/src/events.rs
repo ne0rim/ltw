@@ -57,6 +57,11 @@ pub enum SimEvent {
     /// Command of the player's platoon changed hands: to the AI (dev mode)
     /// or back to the player.
     CommandHandedOver { unit_id: u32, to_ai: bool },
+    /// Units were picked up and put down elsewhere (developer edit mode).
+    DevPlaced {
+        unit_ids: Vec<u32>,
+        target: [f32; 3],
+    },
     /// A commander chose how to carry out their task.
     PlanMade {
         unit_id: u32,

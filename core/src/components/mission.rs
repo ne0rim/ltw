@@ -44,8 +44,10 @@ impl Area {
 /// What the mission is for. The AI turns it into objectives.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum MissionKind {
-    /// Get to the area without being caught in the open, kill every enemy in
-    /// it, then control it with the unit's commander.
+    /// Kill every enemy in the area, then control it with the unit's
+    /// commander. The commander plans the attack from where the unit starts
+    /// (fire bases, flanking, covered routes) and sets every section moving
+    /// at once.
     AttackArea { area: Area },
     /// Get into the area and hold it against attack from `facing` (yaw
     /// toward the threat).
@@ -69,9 +71,9 @@ impl MissionKind {
 /// One step of a mission. The area is the mission's.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum ObjectiveKind {
-    /// Move to a form-up point (chosen for cover) by a covered route, and
-    /// face the area. Done when the unit has arrived (or its commander is
-    /// there).
+    /// Move to a form-up point by a route, and face the area. Missions no
+    /// longer make this (the attack is planned from the start line); it is
+    /// kept so older saves still load and finish it.
     Approach {
         position: [f32; 3],
         facing: f32,
@@ -153,6 +155,10 @@ pub struct Mission {
     /// tick (a pause to regroup, not instantly).
     #[serde(default)]
     pub retry_tick: Option<u64>,
+    /// The way an attack faced (yaw, from where the unit started toward the
+    /// area): captured ground is held facing on this way.
+    #[serde(default)]
+    pub attack_facing: Option<f32>,
 }
 
 impl Mission {
@@ -164,6 +170,7 @@ impl Mission {
             objectives: Vec::new(),
             reported_complete: false,
             retry_tick: None,
+            attack_facing: None,
         }
     }
 
@@ -171,9 +178,10 @@ impl Mission {
         self.kind.area()
     }
 
-    /// Build the objectives for this mission. `approach` is the form-up
-    /// point, facing and route for an attack (None = already close enough).
-    pub fn make_objectives(&mut self, approach: Option<([f32; 3], f32, Route)>) {
+    /// Build the objectives for this mission. `facing` is the way an attack
+    /// goes in (yaw from the unit toward the area), if known.
+    pub fn make_objectives(&mut self, facing: Option<f32>) {
+        self.attack_facing = facing;
         let area = self.area().name.clone();
         let step = |id: &str, name: String, kind: ObjectiveKind, after: &[&str]| Objective {
             id: id.into(),
@@ -183,36 +191,20 @@ impl Mission {
             state: ObjectiveState::Pending,
         };
         self.objectives = match self.kind {
-            MissionKind::AttackArea { .. } => {
-                let mut out = Vec::new();
-                let mut after: &[&str] = &[];
-                if let Some((position, facing, route)) = approach {
-                    out.push(step(
-                        "approach",
-                        "Move to the form-up point".into(),
-                        ObjectiveKind::Approach {
-                            position,
-                            facing,
-                            route,
-                        },
-                        &[],
-                    ));
-                    after = &["approach"];
-                }
-                out.push(step(
+            MissionKind::AttackArea { .. } => vec![
+                step(
                     "clear",
                     format!("Clear {area} of enemy"),
                     ObjectiveKind::Clear,
-                    after,
-                ));
-                out.push(step(
+                    &[],
+                ),
+                step(
                     "capture",
                     format!("Capture {area}"),
                     ObjectiveKind::Capture,
                     &["clear"],
-                ));
-                out
-            }
+                ),
+            ],
             MissionKind::DefendArea { .. } => vec![
                 step(
                     "occupy",
@@ -263,13 +255,15 @@ impl Mission {
         }
     }
 
-    /// Which way the attack faced (from the form-up point), 0 if unknown.
+    /// Which way the attack faced, 0 if unknown. (Older saves recorded it
+    /// in their form-up objective.)
     fn attack_facing(&self) -> f32 {
-        self.objectives
-            .iter()
-            .find_map(|o| match o.kind {
-                ObjectiveKind::Approach { facing, .. } => Some(facing),
-                _ => None,
+        self.attack_facing
+            .or_else(|| {
+                self.objectives.iter().find_map(|o| match o.kind {
+                    ObjectiveKind::Approach { facing, .. } => Some(facing),
+                    _ => None,
+                })
             })
             .unwrap_or(0.0)
     }
@@ -397,13 +391,14 @@ mod tests {
     }
 
     #[test]
-    fn an_attack_is_approach_clear_capture() {
+    fn an_attack_is_clear_then_capture() {
         let mut m = attack();
         assert!(!m.is_complete(), "no objectives yet");
-        m.make_objectives(Some(([0.0; 3], 1.0, Route::new(&[[0.0; 3]]))));
+        m.make_objectives(Some(1.0));
         assert!(m.validate().is_ok());
-        assert_eq!(ids(&m), ["approach", "clear", "capture"]);
-        assert_eq!(m.objectives[1].name, "Clear the hilltop of enemy");
+        // No form-up point: the attack starts straight away.
+        assert_eq!(ids(&m), ["clear", "capture"]);
+        assert_eq!(m.objectives[0].name, "Clear the hilltop of enemy");
         assert_eq!(
             m.task_for(ObjectiveKind::Clear),
             TaskKind::Attack {
@@ -418,25 +413,46 @@ mod tests {
                 facing: 1.0
             }
         );
-        // In order: each waits for the one before.
+        // In order: capture waits for clear.
         assert_eq!(m.next_ready(), Some(0));
-        m.objectives[0].state = ObjectiveState::Done;
-        assert_eq!(m.next_ready(), Some(1));
-        m.objectives[1].state = ObjectiveState::Active;
+        m.objectives[0].state = ObjectiveState::Active;
         assert_eq!(m.next_ready(), None);
         assert_eq!(m.current().unwrap().id, "clear");
         m.restart_active();
-        assert_eq!(m.objectives[1].state, ObjectiveState::Pending);
+        assert_eq!(m.objectives[0].state, ObjectiveState::Pending);
+        m.objectives[0].state = ObjectiveState::Done;
+        assert_eq!(m.next_ready(), Some(1));
         for o in &mut m.objectives {
             o.state = ObjectiveState::Done;
         }
         assert!(m.is_complete());
+    }
 
-        // Already at the area: no approach.
-        let mut close = attack();
-        close.make_objectives(None);
-        assert_eq!(ids(&close), ["clear", "capture"]);
-        assert!(close.validate().is_ok());
+    #[test]
+    fn an_old_save_with_a_form_up_point_still_holds_facing_its_way() {
+        let mut m = attack();
+        m.make_objectives(None);
+        m.objectives.insert(
+            0,
+            super::Objective {
+                id: "approach".into(),
+                name: "Move to the form-up point".into(),
+                kind: ObjectiveKind::Approach {
+                    position: [0.0; 3],
+                    facing: 2.5,
+                    route: Route::new(&[[0.0; 3]]),
+                },
+                after: Vec::new(),
+                state: ObjectiveState::Done,
+            },
+        );
+        assert_eq!(
+            m.task_for(ObjectiveKind::Capture),
+            TaskKind::Defend {
+                position: [100.0, 0.0, -100.0],
+                facing: 2.5
+            }
+        );
     }
 
     #[test]

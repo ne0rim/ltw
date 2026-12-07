@@ -6,9 +6,9 @@
 //!   task, then moves the plan through its phases
 //! - `section` : a unit without sub-units carries out its task by giving
 //!   itself orders (move, fire)
-//! - `mission` : a unit with a `Mission` works out its objectives (choosing a
-//!   covered approach for an attack) and takes them on one at a time, as
-//!   tasks; objectives complete by condition (for any controller)
+//! - `mission` : a unit with a `Mission` works out its objectives and takes
+//!   them on one at a time, as tasks; objectives complete by condition (for
+//!   any controller)
 //! - `geometry`: points around an objective (fire base, form-up, frontage)
 //!
 //! These systems only *decide*. They write orders into `PendingOrders` with
@@ -82,21 +82,12 @@ pub mod tuning {
     pub const FLANK_FORM_UP_BACK: f32 = 40.0;
 
     // Missions.
-    /// An attack's form-up point is this far outside the area (m).
-    pub const APPROACH_STANDOFF: f32 = 200.0;
-    /// Form-up points are tried this far either side of the direct line (deg)...
-    pub const APPROACH_ARC_DEG: f32 = 90.0;
-    /// ...every this many degrees.
-    pub const APPROACH_STEP_DEG: f32 = 15.0;
-    /// Extra cost (as metres of walking) of a form-up point the area can see.
-    pub const EXPOSED_PENALTY: f32 = 400.0;
     /// Sections following a route in column keep this far apart (m).
     pub const COLUMN_GAP: f32 = 25.0;
-    /// Form-up points stay this far inside the map edge (m).
-    pub const MAP_EDGE_MARGIN: f32 = 20.0;
     /// An attack that ends with the objective not met goes again after this
     /// long (s).
     pub const RETRY_AFTER_S: f64 = 30.0;
-    /// The commander counts as at the form-up point within this distance (m).
-    pub const APPROACH_REACHED: f32 = 25.0;
+    /// The commander counts as at a form-up point (older saves' approach
+    /// objective) within this distance (m).
+    pub const FORM_UP_REACHED: f32 = 25.0;
 }

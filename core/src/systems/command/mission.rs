@@ -1,7 +1,9 @@
 //! Missions: work out a unit's objectives, then take them on one at a time.
 //!
-//!   no objectives yet   → make them from the mission kind (for an attack,
-//!                         pick a covered form-up point to approach from)
+//!   no objectives yet   → make them from the mission kind (an attack is
+//!                         clear, then capture: the commander plans the
+//!                         attack from where the unit is and every section
+//!                         moves off at once, no form-up point first)
 //!   active objective    → done when its condition holds; otherwise, if the
 //!                         AI finished the task anyway (e.g. assaulted but
 //!                         enemy still fight on), it goes again after
@@ -23,11 +25,9 @@ use crate::components::{
     Plan, Side, Soldier, Task, TaskKind, TaskStage, Transform, Unit, UnitKind,
 };
 use crate::events::{SimEvent, SimEvents};
-use crate::map::ActiveMap;
 use crate::sim::SimClock;
-use crate::tactics::choose_approach;
 
-use super::geometry::{centre, distance};
+use super::geometry::{centre, direction, distance, facing};
 use super::tuning;
 
 /// A unit with a mission.
@@ -57,7 +57,6 @@ pub fn run_missions(
         kinds,
         soldiers,
         clock,
-        map,
     } = world;
     let mut order: Vec<(u32, Entity)> = units.iter().map(|u| (u.unit.id, u.entity)).collect();
     order.sort_unstable();
@@ -93,21 +92,13 @@ pub fn run_missions(
 
         // First time: work out the objectives.
         if u.mission.objectives.is_empty() {
-            let approach = match (&u.mission.kind, here) {
+            let attack_facing = match (&u.mission.kind, here) {
                 (MissionKind::AttackArea { area }, Some(from)) => {
-                    // The enemy known to be in and around the area watch it.
-                    let watching: Vec<[f32; 3]> = soldiers
-                        .iter()
-                        .filter(|s| fighting(s) && s.2.copied().unwrap_or_default() != side)
-                        .map(|s| s.0.position)
-                        .filter(|p| distance(*p, area.centre) <= area.radius * 1.5)
-                        .collect();
-                    choose_approach(map.as_deref().map(|m| &m.0), from, area, &watching)
-                        .map(|a| (a.form_up, a.facing, a.route))
+                    Some(facing(direction(from, area.centre)))
                 }
                 _ => None,
             };
-            u.mission.make_objectives(approach);
+            u.mission.make_objectives(attack_facing);
         }
 
         let area = u.mission.area().clone();
@@ -125,11 +116,12 @@ pub fn run_missions(
                 _ => None,
             };
             let done = match kind {
+                // Only in older saves.
                 ObjectiveKind::Approach { position, .. } => {
                     stage == Some(TaskStage::Done)
                         || (!ai
                             && commander
-                                .is_some_and(|p| distance(p, position) <= tuning::APPROACH_REACHED))
+                                .is_some_and(|p| distance(p, position) <= tuning::FORM_UP_REACHED))
                 }
                 ObjectiveKind::Clear => !enemy_in_area,
                 ObjectiveKind::Capture => commander_in_area && !enemy_in_area,
@@ -215,7 +207,6 @@ pub struct MissionWorld<'w, 's> {
     kinds: Query<'w, 's, &'static Unit>,
     soldiers: Query<'w, 's, Body<'static>, With<Soldier>>,
     clock: Res<'w, SimClock>,
-    map: Option<Res<'w, ActiveMap>>,
 }
 
 /// Does the unit still have a rifle section with someone fighting in it?

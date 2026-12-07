@@ -82,6 +82,7 @@ func _on_player_fired(_muzzle: Transform3D) -> void:
 ## The sim decides when the player dies (one hit kills). While dead, the
 ## player can't move, look or shoot; Ctrl+Alt+R revives (developer tool).
 func _process(_delta: float) -> void:
+	_match_player_weapon()
 	var dead: bool = _platoon.player_info.get("life", "") == "dead"
 	if dead != _player_dead:
 		_set_player_dead(dead)
@@ -168,6 +169,18 @@ func _ground(x: float, z: float) -> Vector3:
 
 func _os_save_path() -> String:
 	return ProjectSettings.globalize_path(save_path)
+
+
+## Hold the rifle the sim issued the player's soldier (the officer's has a
+## 2.5x optic). Weapons without view data keep the current one.
+func _match_player_weapon() -> void:
+	var id: String = _platoon.player_info.get("weapon_id", "")
+	if id == "" or id == _view.data.weapon_id:
+		return
+	var data := WeaponViewData.for_weapon(id)
+	if data:
+		_view.equip(data)
+		_view.ammo = _platoon.player_info.get("rounds_in_weapon", _view.ammo)
 
 
 ## Godot owns the player's body, so after a load put it where the sim says.

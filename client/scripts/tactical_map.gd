@@ -11,6 +11,12 @@ extends Control
 ## removes), left-click empty ground to clear the selection, right-click to
 ## move the selected units there. They form up facing the way they travel.
 ##
+## Edit mode (dev mode only): units of either side can be selected (Alt+click
+## picks the whole platoon) and right-click puts them down there at once,
+## keeping their formation and facing away from where they were. Their AI
+## platoon then plans again. It has its own selection, so the player's
+## command selection is untouched.
+##
 ## The "area" is the whole test terrain for now. Later it becomes one part of
 ## a larger map, and the map gains terrain types and objects.
 
@@ -19,6 +25,8 @@ const UNIT_COLORS := [Color("e8e8e8"), Color("e0b84c"), Color("5fb3c9"), Color("
 ## Every enemy unit is red (HQ a little darker).
 const ENEMY_COLOR := Color("e2574c")
 const DEAD_COLOR := Color(0.45, 0.45, 0.45)
+## Edit mode's selection and banner.
+const EDIT_COLOR := Color(1.0, 0.8, 0.15)
 
 @export var area_name: String = "Test area"
 ## Faint grid line spacing (metres).
@@ -55,6 +63,14 @@ var _command: CommandInput
 var _bounds := Rect2()          # world XZ shown on the map
 var _map_rect := Rect2()        # where it sits on screen
 var _built := false
+
+## Dev mode's edit mode (set by the HUD): select either side, right-click places.
+var edit_mode := false:
+	set(v):
+		edit_mode = v
+		_edit_selected = PackedInt32Array()
+var _edit_selected := PackedInt32Array()
+var _hover := Vector2(-1, -1)   # mouse position over the map (for the placement preview)
 
 
 func setup(terrain: Terrain, platoon: PlatoonView, player: Player, command: CommandInput) -> void:
@@ -98,8 +114,18 @@ func close() -> void:
 
 
 func _gui_input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion:
+		_hover = event.position
 	var mb := event as InputEventMouseButton
 	if not mb or not mb.pressed or not _built or not _map_rect.has_point(mb.position):
+		return
+	if edit_mode:
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			_edit_select(mb.position, mb.shift_pressed, mb.alt_pressed)
+			accept_event()
+		elif mb.button_index == MOUSE_BUTTON_RIGHT:
+			_edit_place(mb.position)
+			accept_event()
 		return
 	if mb.button_index == MOUSE_BUTTON_LEFT:
 		_click_select(mb.position, mb.shift_pressed)
@@ -143,6 +169,96 @@ func _click_move(at: Vector2, after := false) -> void:
 	_command.order_move_to(target, facing, after)
 
 
+# ------------------------------------------------------------------ edit mode
+
+## Left-click in edit mode: select the clicked soldier's unit (Alt: their
+## whole platoon; Shift: add or remove). Empty ground clears the selection.
+func _edit_select(at: Vector2, add: bool, whole_platoon: bool) -> void:
+	var unit_id := _unit_at(at, true)
+	if unit_id >= 0 and whole_platoon:
+		unit_id = _top_unit(unit_id)
+	if add:
+		if unit_id < 0:
+			return
+		var i := _edit_selected.find(unit_id)
+		if i >= 0:
+			_edit_selected.remove_at(i)
+		else:
+			_edit_selected.append(unit_id)
+	else:
+		_edit_selected = PackedInt32Array() if unit_id < 0 else PackedInt32Array([unit_id])
+
+
+## Right-click in edit mode: put the selected units down here.
+func _edit_place(at: Vector2) -> void:
+	if _edit_selected.is_empty():
+		return
+	var target := _to_world(at)
+	var p := _placement(target)
+	if p.is_empty():
+		return
+	_command.sim.dev_place_units(_edit_selected, target, p.facing)
+
+
+## The highest unit above `unit_id` (its platoon).
+func _top_unit(unit_id: int) -> int:
+	var by_id := {}
+	for u in _platoon.units:
+		by_id[u.id] = u
+	var id := unit_id
+	while by_id.has(id) and int(by_id[id].parent_id) >= 0:
+		id = int(by_id[id].parent_id)
+	return id
+
+
+## The living soldiers of the edit selection (sub-units included).
+func _edit_soldiers() -> Array:
+	var ids := {}
+	var todo := Array(_edit_selected)
+	var by_id := {}
+	for u in _platoon.units:
+		by_id[u.id] = u
+	while not todo.is_empty():
+		var id: int = todo.pop_back()
+		if ids.has(id) or not by_id.has(id):
+			continue
+		ids[id] = true
+		todo.append_array(Array(by_id[id].child_unit_ids))
+	return _platoon.soldiers.filter(func(s: Dictionary) -> bool:
+		return ids.has(s.unit_id) and s.life != "dead")
+
+
+## Where the selection would go if put down at `target`: the facing (away
+## from where they are now) and each soldier's new spot, matching the sim's
+## dev_place_units. Empty if nothing is selected.
+func _placement(target: Vector3) -> Dictionary:
+	var soldiers := _edit_soldiers()
+	if soldiers.is_empty():
+		return {}
+	var centre := Vector3.ZERO
+	for s in soldiers:
+		centre += s.position
+	centre /= soldiers.size()
+	# Heading: the first selected unit's leader, as the sim does.
+	var heading: float = soldiers[0].yaw
+	for u in _platoon.units:
+		if u.id == _edit_selected[0]:
+			for s in soldiers:
+				if s.id == u.leader_soldier_id:
+					heading = s.yaw
+	var d := target - centre
+	var facing := heading
+	if Vector2(d.x, d.z).length() > 0.5:
+		facing = atan2(-d.x, -d.z)  # yaw 0 looks down -Z
+	var turn := facing - heading
+	var spots := PackedVector3Array()
+	for s in soldiers:
+		var o: Vector3 = s.position - centre
+		spots.append(target + Vector3(o.x * cos(turn) + o.z * sin(turn), 0.0,
+			-o.x * sin(turn) + o.z * cos(turn)))
+	return {"facing": facing, "spots": spots}
+
+
 ## Where each selected unit's orders end (its last queued or current target).
 func _queue_ends() -> Array:
 	var out := []
@@ -171,11 +287,12 @@ func _order_mark(m: Control, at: Vector2, order: String, c: Color) -> void:
 
 
 ## Unit of the soldier nearest to a screen point, or -1 if none is close.
-func _unit_at(at: Vector2) -> int:
+## Only our side's soldiers unless `any_side` (edit mode).
+func _unit_at(at: Vector2, any_side := false) -> int:
 	var best := -1
 	var best_d := pick_radius_px
 	for s in _platoon.soldiers:
-		if s.life == "dead" or s.side != _platoon.my_side:
+		if s.life == "dead" or (s.side != _platoon.my_side and not any_side):
 			continue
 		var p := _to_map(_player.global_position if s.is_player else s.position)
 		var d := p.distance_to(at)
@@ -385,7 +502,10 @@ func _draw_markers() -> void:
 			continue
 		if s.life != "healthy":
 			c = c.darkened(0.45)
-		if _command.selected.has(s.unit_id):
+		if edit_mode:
+			if _edit_selected.has(s.unit_id) or _edit_selected.has(_top_unit(s.unit_id)):
+				m.draw_arc(p, 7.5, 0.0, TAU, 16, EDIT_COLOR, 2.0)
+		elif _command.selected.has(s.unit_id):
 			m.draw_arc(p, 7.5, 0.0, TAU, 16, Color.WHITE, 1.5)
 		if s.slot == 0:  # section commander
 			m.draw_rect(Rect2(p - Vector2(4.5, 4.5), Vector2(9, 9)), Color.BLACK)
@@ -399,8 +519,13 @@ func _draw_markers() -> void:
 		if u.kind == "platoon" or u.soldier_ids.is_empty():
 			continue
 		var at := _unit_centre(u, by_id) + Vector2(10, -10)
-		var text: String = ("▶ " if _command.selected.has(u.id) else "") + u.callsign
+		var picked: bool = _edit_selected.has(u.id) or _edit_selected.has(_top_unit(u.id)) \
+			if edit_mode else _command.selected.has(u.id)
+		var text: String = ("▶ " if picked else "") + u.callsign
 		_label(font, at, text, colors.get(u.id, Color.WHITE), 14)
+
+	if edit_mode:
+		_draw_edit(m, font)
 
 	# The player: an arrow pointing where they face (yaw 0 looks north).
 	var pp := _to_map(_player.global_position)
@@ -423,6 +548,23 @@ func _draw_markers() -> void:
 	_label(font, b0 + Vector2(0, -8), "%d m" % int(scale_bar_m), Color.WHITE, 12)
 	_label(font, top + Vector2(16, 26), "%s · %d × %d m" % [area_name.to_upper(),
 		int(_bounds.size.x), int(_bounds.size.y)], Color.WHITE, 16)
+
+
+## Edit mode: a banner, and where the selection would land under the mouse.
+func _draw_edit(m: Control, font: Font) -> void:
+	var banner := "EDIT MODE · click: select (Shift add, Alt platoon) · right-click: place here"
+	var w := font.get_string_size(banner, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
+	# Along the bottom edge, clear of the title, north arrow and objective labels.
+	_label(font, Vector2(_map_rect.get_center().x - w * 0.5 + 40.0, _map_rect.end.y - 14), banner, EDIT_COLOR, 13)
+	if _edit_selected.is_empty() or not _map_rect.has_point(_hover):
+		return
+	var p := _placement(_to_world(_hover))
+	if p.is_empty():
+		return
+	for spot in p.spots:
+		m.draw_arc(_to_map(spot), 3.5, 0.0, TAU, 12, Color(EDIT_COLOR, 0.8), 1.5)
+	var fwd := Vector2(-sin(p.facing), -cos(p.facing))
+	m.draw_line(_hover, _hover + fwd * 18.0, EDIT_COLOR, 2.0)
 
 
 func _label(font: Font, at: Vector2, text: String, color: Color, size_px: int) -> void:
@@ -495,6 +637,10 @@ func _squad_lines() -> PackedStringArray:
 			PlatoonView.fire_mode_text(u.get("fire_mode", "")), u.rounds,
 			PlatoonView.formation_text(u)])
 	lines.append("")
-	lines.append("Click: select · Shift+click: add")
-	lines.append("Right-click: move · Shift: queue · T close")
+	if edit_mode:
+		lines.append("EDIT · Click: select any unit · Shift: add · Alt: platoon")
+		lines.append("Right-click: place there · T close")
+	else:
+		lines.append("Click: select · Shift+click: add")
+		lines.append("Right-click: move · Shift: queue · T close")
 	return lines

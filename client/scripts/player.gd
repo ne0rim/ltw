@@ -58,6 +58,8 @@ var stance: Stance = Stance.STANDING
 var gait: Gait = Gait.STILL
 ## Set by the view model while the player aims down sights (no sprinting, slower).
 var is_aiming := false
+## The held weapon's extra aiming sensitivity (set by the view model; lower for scopes).
+var weapon_ads_sensitivity := 1.0
 
 @onready var _head: Node3D = $Head
 @onready var _collision: CollisionShape3D = $Collision
@@ -90,7 +92,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 ## Turn by a mouse delta in pixels: x turns the body, y tilts the head.
 func look(mouse_delta: Vector2) -> void:
-	var sens := mouse_sensitivity * (ads_sensitivity_scale if is_aiming else 1.0)
+	var sens := mouse_sensitivity * (ads_sensitivity_scale * weapon_ads_sensitivity if is_aiming else 1.0)
 	rotate_y(-mouse_delta.x * sens)
 	var dy := mouse_delta.y * sens * (-1.0 if invert_y else 1.0)
 	_head.rotation.x = clampf(_head.rotation.x - dy,

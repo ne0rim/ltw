@@ -102,6 +102,12 @@ pub fn midpoint(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 #[derive(Component, Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct OrderQueue(pub Vec<Order>);
 
+/// On a unit the AI has just been handed (dev mode): it carries on with the
+/// orders the player gave it, current and queued, and only takes the AI's
+/// task once they are all done (`systems::command::section`).
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FinishingOrders;
+
 /// Most orders a unit will hold in its queue.
 pub const MAX_QUEUED: usize = 8;
 

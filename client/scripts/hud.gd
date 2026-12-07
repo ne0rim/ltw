@@ -3,7 +3,8 @@ extends CanvasLayer
 ## On-screen UI: the crosshair and three panels, each toggled with a key.
 ##
 ##   Ctrl+Alt+1  Dev mode  bird's-eye camera, the AI commands your platoon,
-##                         dev panel (sim tick, mission, last sim event)
+##                         dev panel (sim tick, mission, last sim event);
+##                         the tactical map becomes the edit-mode map
 ##   Ctrl+Alt+2  Controls  every key
 ##   Ctrl+Alt+3  Game      you, your weapon, the platoon and each section
 ##   T           Tactical map (hides the panels while open)
@@ -70,6 +71,7 @@ const CONTROLS := [
 	"  WASD pan · right-drag turn · wheel zoom",
 	"  Middle-drag pan · Shift faster · Space find platoon",
 	"  Esc free mouse",
+	"  T edit map: click select (Shift add, Alt platoon) · right-click place",
 ]
 
 var _last_sim_event := "(none yet)"
@@ -166,6 +168,7 @@ func _toggle_map() -> void:
 func set_dev_mode(on: bool) -> void:
 	_dev_mode = on
 	dev_panel.visible = on
+	tactical_map.edit_mode = on
 
 
 ## Show or hide the "killed in action" message.
@@ -262,7 +265,7 @@ func _game_lines() -> PackedStringArray:
 			me.get("unit_name", "")],
 		"Health %.0f (%s)" % [me.get("health", 0.0), me.get("life", "")],
 		"%s  %d/%d  %s · spare mags %d (%d rds)%s%s" % [
-			view.data.weapon_id.to_upper(), view.ammo, view.data.magazine_size,
+			view.data.label(), view.ammo, view.data.magazine_size,
 			view.fire_mode().to_upper(), mags.size(), me.get("reserve_rounds", 0),
 			"  RELOADING" if view.reloading else "",
 			"  NO MAGAZINES" if view.out_of_magazines else ""],

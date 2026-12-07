@@ -59,12 +59,15 @@ pub fn stance_factor(stance: Stance) -> f32 {
     }
 }
 
-/// How tall a body is in each stance (m).
+/// How tall a body is in each stance (m). These match the soldier model's
+/// poses (build_soldier_rig.py: aim, crouch_aim, prone_aim), so a round
+/// aimed at what the player sees hits. Prone is chest up on the elbows,
+/// head and shoulders over the soldier's position.
 pub fn body_height(stance: Stance) -> f32 {
     match stance {
         Stance::Standing => 1.75,
         Stance::Crouching => 1.2,
-        Stance::Prone => 0.45,
+        Stance::Prone => 0.6,
     }
 }
 
@@ -73,7 +76,7 @@ pub fn muzzle_height(stance: Stance) -> f32 {
     match stance {
         Stance::Standing => 1.45,
         Stance::Crouching => 1.0,
-        Stance::Prone => 0.3,
+        Stance::Prone => 0.45,
     }
 }
 
@@ -261,8 +264,8 @@ mod tests {
     use crate::rng::SimRng;
 
     use super::{
-        Body, deviate, drop_at, erf, hit_probability, normalize, shooter_error_mrad, spread_mrad,
-        sub, trace,
+        Body, body_height, deviate, drop_at, erf, hit_probability, normalize, shooter_error_mrad,
+        spread_mrad, sub, trace,
     };
 
     const TRAINED_STANDING: f32 = 4.0;
@@ -353,6 +356,20 @@ mod tests {
             height: 0.45,
         }];
         assert!(trace([0.0, 1.0, 0.0], [0.0, 0.0, -1.0], 100.0, &prone, |_| false).is_none());
+    }
+
+    #[test]
+    fn a_round_at_a_prone_soldiers_raised_head_hits() {
+        // The prone model lies chest up with its head about 0.55 m up, over
+        // the soldier's position: aiming there must hit.
+        let prone = [Body {
+            feet: [0.0, 0.0, -60.0],
+            height: body_height(Stance::Prone),
+        }];
+        let from = [0.0, 1.6, 0.0];
+        let head = [0.0, 0.55, -60.0];
+        let dir = normalize(sub(head, from));
+        assert!(trace(from, dir, 100.0, &prone, |_| false).is_some());
     }
 
     #[test]

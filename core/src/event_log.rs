@@ -58,6 +58,10 @@ fn key(event: &SimEvent) -> (&'static str, String) {
         SimEvent::CommandHandedOver { unit_id, to_ai } => {
             ("command_handed_over", format!("{unit_id} {to_ai}"))
         }
+        SimEvent::DevPlaced { unit_ids, target } => (
+            "dev_placed",
+            format!("units {unit_ids:?} at {:.0} {:.0}", target[0], target[2]),
+        ),
         SimEvent::PlanMade {
             callsign, playbook, ..
         } => ("plan_made", format!("{callsign} {playbook}")),

@@ -26,7 +26,7 @@ pub use identity::{CommissionedOfficer, Rank, Role, Soldier};
 pub use inventory::{Inventory, swap_magazine};
 pub use mission::{Area, Mission, MissionKind, Objective, ObjectiveKind, ObjectiveState};
 pub use movement::{Gait, GoalFacing, MoveGoal, Stance};
-pub use orders::{CurrentOrder, MAX_QUEUED, Order, OrderQueue};
+pub use orders::{CurrentOrder, FinishingOrders, MAX_QUEUED, Order, OrderQueue};
 pub use organisation::{
     FireTeam, Formation, FormationSlot, Leader, Members, ParentUnit, SquadMember, Unit, UnitKind,
 };

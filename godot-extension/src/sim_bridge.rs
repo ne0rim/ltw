@@ -389,6 +389,16 @@ impl SimBridge {
         out
     }
 
+    /// Developer edit mode: put units (by unit id, either side) down at
+    /// `target` facing `facing` (yaw), keeping their formation's shape. Only
+    /// while the AI is in command (dev mode); their AI platoons plan again.
+    /// Returns false if nothing was placed.
+    #[func]
+    fn dev_place_units(&mut self, unit_ids: PackedInt32Array, target: Vector3, facing: f32) -> bool {
+        self.sim
+            .dev_place_units(&ids_of(&unit_ids), [target.x, target.y, target.z], facing)
+    }
+
     /// Order units (by unit id) to move to `target` and face `facing` (yaw).
     /// `after`: queue it after their current orders (Shift) instead of now.
     /// Applied on the next tick; each unit answers with `order_acknowledged`
@@ -805,6 +815,13 @@ impl SimBridge {
                     vdict! {
                         "unit_id" => &(unit_id as i64).to_variant(),
                         "to_ai" => &to_ai.to_variant(),
+                    },
+                ),
+                SimEvent::DevPlaced { unit_ids, target } => (
+                    "dev_placed",
+                    vdict! {
+                        "unit_ids" => &unit_ids.iter().map(|i| *i as i32).collect::<PackedInt32Array>().to_variant(),
+                        "target" => &v3(target).to_variant(),
                     },
                 ),
                 SimEvent::OrderQueued {

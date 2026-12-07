@@ -25,14 +25,14 @@ use bevy_ecs::world::World;
 use serde::{Deserialize, Serialize};
 
 use crate::components::{
-    Activity, CommissionedOfficer, Controller, CurrentOrder, FireControl, FireMode, FireTeam,
-    Formation, FormationSlot, Gait, GoalFacing, Health, Holder, Inventory, Leader, LifeState,
-    Members, Mission, MoveGoal, Order, OrderQueue, ParentUnit, Plan, PlayerBody, Rank, Role, Side,
-    Soldier, SquadMember, Stance, Suppression, Task, Transform, Unit, UnitKind, Velocity,
-    Veterancy, WeaponState, WeaponStats, weapon_spec,
+    Activity, CommissionedOfficer, Controller, CurrentOrder, FinishingOrders, FireControl,
+    FireMode, FireTeam, Formation, FormationSlot, Gait, GoalFacing, Health, Holder, Inventory,
+    Leader, LifeState, Members, Mission, MoveGoal, Order, OrderQueue, ParentUnit, Plan, PlayerBody,
+    Rank, Role, Side, Soldier, SquadMember, Stance, Suppression, Task, Transform, Unit, UnitKind,
+    Velocity, Veterancy, WeaponState, WeaponStats, weapon_spec,
 };
 use crate::entities::platoon::NextIds;
-use crate::entities::soldier::{BodyBundle, SoldierBundle};
+use crate::entities::soldier::{BodyBundle, SoldierBundle, upgraded_rifle};
 use crate::entities::unit::UnitBundle;
 use crate::entities::weapon::WeaponBundle;
 use crate::map::ActiveMap;
@@ -106,6 +106,9 @@ pub struct UnitSave {
     pub order_given_tick: u64,
     #[serde(default)]
     pub in_cover_since: Option<u64>,
+    /// Handed to the AI while still carrying out the player's orders.
+    #[serde(default)]
+    pub finishing_orders: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -249,6 +252,7 @@ pub fn capture(world: &mut World, player: Entity) -> SaveGame {
             Option<&OrderQueue>,
             Option<&FireMode>,
         ),
+        Has<FinishingOrders>,
     )>();
     let mut units: Vec<UnitSave> = uq
         .iter(world)
@@ -260,6 +264,7 @@ pub fn capture(world: &mut World, player: Entity) -> SaveGame {
                 p,
                 o,
                 (side, controller, task, plan, formation, mission, queue, fire_mode),
+                finishing,
             )| {
                 let o = o.copied().unwrap_or_default();
                 UnitSave {
@@ -283,6 +288,7 @@ pub fn capture(world: &mut World, player: Entity) -> SaveGame {
                     fire_mode: fire_mode.copied().unwrap_or_default(),
                     order_given_tick: o.given_tick,
                     in_cover_since: o.in_cover_since,
+                    finishing_orders: finishing,
                 }
             },
         )
@@ -436,6 +442,9 @@ pub fn restore(world: &mut World, player: Entity, save: &SaveGame) {
         if let Some(mission) = &u.mission {
             world.entity_mut(e).insert(mission.clone());
         }
+        if u.finishing_orders {
+            world.entity_mut(e).insert(FinishingOrders);
+        }
         units.insert(u.id, e);
     }
 
@@ -494,15 +503,17 @@ pub fn restore(world: &mut World, player: Entity, save: &SaveGame) {
 
         // The saved stats; for older saves, the data file's. A weapon with
         // neither (an old save of a type since removed) is dropped.
+        // Older saves: the officer's plain rifle becomes the scoped one.
         let primary = s.weapon.as_ref().and_then(|w| {
+            let weapon_id = upgraded_rifle(s.role, &w.weapon_id);
             let stats = w
                 .stats
-                .or_else(|| weapon_spec(&w.weapon_id).map(|spec| spec.stats))?;
+                .or_else(|| weapon_spec(weapon_id).map(|spec| spec.stats))?;
             Some(
                 world
                     .spawn(WeaponBundle {
                         state: WeaponState {
-                            weapon_id: w.weapon_id.clone(),
+                            weapon_id: weapon_id.to_string(),
                             stats,
                             magazine: w.magazine.map(|r| r.min(stats.magazine_capacity)),
                         },
@@ -549,7 +560,7 @@ mod tests {
 
     use std::fs;
 
-    use crate::components::{Side, TaskKind};
+    use crate::components::{Role, Side, TaskKind};
     use crate::sim::{Sim, SimConfig};
 
     use super::{SAVE_VERSION, SaveError, read_file, write_file};
@@ -619,6 +630,27 @@ mod tests {
         write_file(&path, &save).unwrap();
         assert!(matches!(read_file(&path), Err(SaveError::Version { .. })));
         fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn an_old_save_gives_the_officer_the_scoped_rifle() {
+        let mut save = busy_sim().to_save();
+        for s in &mut save.soldiers {
+            if let Some(w) = &mut s.weapon {
+                w.weapon_id = "m16a2".to_string(); // as saved before the optic existed
+                w.magazine = Some(17);
+            }
+        }
+        let mut sim = Sim::from_save(SimConfig::default(), &save);
+        for s in sim.soldiers() {
+            let rifle = if s.role == Role::PlatoonCommander {
+                "m16a2_optic"
+            } else {
+                "m16a2"
+            };
+            assert_eq!(s.weapon_id, rifle, "{:?}", s.role);
+            assert_eq!(s.rounds_in_weapon, 17, "rounds are kept");
+        }
     }
 
     #[test]

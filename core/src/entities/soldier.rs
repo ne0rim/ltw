@@ -62,6 +62,28 @@ impl SoldierBundle {
 
 /// Weapon id (in `weapons.json`) everyone is issued for now.
 const DEFAULT_RIFLE: &str = "m16a2";
+/// The platoon commander's rifle: the same M16A2 with a 2.5x optical sight.
+const OFFICER_RIFLE: &str = "m16a2_optic";
+
+/// The rifle a soldier in `role` is issued.
+pub fn issued_rifle(role: Role) -> &'static str {
+    if matches!(role, Role::PlatoonCommander) {
+        OFFICER_RIFLE
+    } else {
+        DEFAULT_RIFLE
+    }
+}
+
+/// For saves made before a role's rifle changed: a soldier still holding the
+/// standard rifle gets the one their role is issued now (the officer's plain
+/// M16A2 becomes the scoped one). Any other weapon is kept.
+pub fn upgraded_rifle(role: Role, weapon_id: &str) -> &str {
+    if weapon_id == DEFAULT_RIFLE {
+        issued_rifle(role)
+    } else {
+        weapon_id
+    }
+}
 
 /// What a soldier is issued when spawned.
 #[derive(Debug, Clone, PartialEq)]
@@ -77,10 +99,11 @@ pub struct Loadout {
 impl Loadout {
     /// Basic load: rifle with a full magazine + 6 spares (210 rounds), two
     /// frags, a smoke, a field dressing. Leaders carry an extra smoke and
-    /// medical assistants carry extra dressings.
+    /// medical assistants carry extra dressings. Only the platoon commander
+    /// (the officer) gets the scoped rifle.
     pub fn basic(role: Role) -> Self {
         Self {
-            weapon: weapon_spec(DEFAULT_RIFLE).expect("default rifle missing from weapons.json"),
+            weapon: weapon_spec(issued_rifle(role)).expect("rifle missing from weapons.json"),
             spare_magazines: 6,
             frag_grenades: 2,
             smoke_grenades: if matches!(role, Role::SectionCommander | Role::PlatoonWarrant) {

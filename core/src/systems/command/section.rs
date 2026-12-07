@@ -10,6 +10,10 @@
 //!                Patrol                    → next waypoint        → New
 //!   Firing   → fire mission finished → fire again while anyone has ammo
 //!
+//! A unit handed to the AI while it still had the player's orders
+//! (`FinishingOrders`) carries them out first: its task waits until its
+//! current order and queue are done.
+//!
 //! "The move the task needs" is a formation move (`Order::MoveTo`) for most
 //! tasks, a perimeter (`Order::Perimeter`, everyone facing outward) for Hold
 //! and Perimeter, and a crouched line (`Order::Line`) for Occupy.
@@ -17,12 +21,12 @@
 use std::f32::consts::TAU;
 
 use bevy_ecs::entity::Entity;
-use bevy_ecs::query::QueryData;
-use bevy_ecs::system::{Query, ResMut};
+use bevy_ecs::query::{Has, QueryData};
+use bevy_ecs::system::{Commands, Query, ResMut};
 
 use crate::components::{
-    Controller, CurrentOrder, FireControl, FireMode, Formation, Issuer, LifeState, Members, Order,
-    Task, TaskKind, TaskStage, Transform, Unit, UnitKind,
+    Controller, CurrentOrder, FinishingOrders, FireControl, FireMode, Formation, Issuer, LifeState,
+    Members, Order, OrderQueue, Task, TaskKind, TaskStage, Transform, Unit, UnitKind,
 };
 use crate::formation::{FormationShape, Spacing};
 use crate::systems::orders::{OrderRequest, PendingOrders, When};
@@ -39,12 +43,15 @@ pub struct TaskedUnit {
     controller: &'static Controller,
     members: &'static Members,
     current: &'static CurrentOrder,
+    queue: Option<&'static OrderQueue>,
+    finishing: Has<FinishingOrders>,
     task: &'static mut Task,
     formation: Option<&'static Formation>,
     fire_mode: Option<&'static FireMode>,
 }
 
 pub fn command_sections(
+    mut commands: Commands,
     mut pending: ResMut<PendingOrders>,
     mut units: Query<TaskedUnit>,
     soldiers: Query<&Transform>,
@@ -65,6 +72,15 @@ pub fn command_sections(
         let Some((kind, stage)) = u.task.0 else {
             continue;
         };
+        // Still carrying out the player's orders (one may be on its way from
+        // the queue): the task waits.
+        if u.finishing {
+            let waiting = pending.0.iter().any(|r| r.units.contains(&id));
+            if u.current.order.is_some() || u.queue.is_some_and(|q| !q.0.is_empty()) || waiting {
+                continue;
+            }
+            commands.entity(e).remove::<FinishingOrders>();
+        }
         // Nobody left standing: the task is over; no more orders.
         let fighting = |m: &Entity| fire.get(*m).is_ok_and(|(_, life)| life.fighting());
         if !u.members.0.iter().any(fighting) {

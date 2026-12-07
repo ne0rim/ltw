@@ -5,6 +5,7 @@ Weapons and the first-person arms are generated from code, then hand-edited in B
 | Build script | Model id | Category |
 |---|---|---|
 | `build_m16a2.py` | `m16a2` | weapons |
+| `build_m16a2_optic.py` | `m16a2_optic` | weapons (officer's rifle: your `m16a2.blend` plus a 2.5x scope) |
 | `build_fp_arms.py` | `fp_arms` | characters |
 | `build_base_human_soldier.py` | `base_soldier` | characters |
 | `build_base_body.py` | `base_body` | characters |

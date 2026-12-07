@@ -7,6 +7,7 @@ extends StaticBody3D
 
 const WEAPON_SCENES := {
 	"m16a2": preload("res://assets/models/weapons/m16a2.glb"),
+	"m16a2_optic": preload("res://assets/models/weapons/m16a2_optic.glb"),
 }
 ## Physics layer for soldiers (so order raycasts can ignore them).
 const SOLDIER_LAYER := 2
@@ -27,6 +28,7 @@ var _weapon: Node3D
 var _weapon_anim: AnimationPlayer
 var _muzzle: Node3D
 var _weapon_id := ""
+var _stance := "standing"
 var _target_pos := Vector3.ZERO
 var _target_yaw := 0.0
 var _placed := false
@@ -103,6 +105,7 @@ func update_state(info: Dictionary, ground_y: float) -> void:
 		_last_pos = position
 		_placed = true
 	activity = info.activity
+	_stance = info.stance
 	var team: String = info.fire_team
 	var team_txt := (" %s" % team.substr(0, 1)) if team != "" else ""
 	var doing := "" if activity == "idle" else " · %s" % activity
@@ -127,8 +130,10 @@ func _lie_down() -> void:
 	_body.freeze()
 	# Pivot about the feet: upright -> lying along their facing, chest down
 	# (the model faces +Z, so tip it +90 about X, then turn it to face -Z).
-	_body.rotation = Vector3(deg_to_rad(90.0), PI, 0.0)
-	_body.position = Vector3(0.0, 0.14, 0.0)
+	# Already lying when prone: just stay down.
+	if _stance != "prone":
+		_body.rotation = Vector3(deg_to_rad(90.0), PI, 0.0)
+		_body.position = Vector3(0.0, 0.14, 0.0)
 	_ring.visible = false
 	_side_ring.visible = false
 	if _weapon:
@@ -169,7 +174,7 @@ func _process(delta: float) -> void:
 	var ground_speed := Vector2(moved.x, moved.z).length() / delta
 	_speed = lerpf(_speed, ground_speed, 1.0 - exp(-6.0 * delta))
 	var aiming := activity == "firing" or activity == "reloading"
-	_body.animate(_speed, aiming, delta)
+	_body.animate(_speed, aiming, delta, _stance)
 
 
 func _set_weapon(weapon_id: String) -> void:

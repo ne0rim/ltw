@@ -38,6 +38,7 @@ var _socket: Node3D
 var _weapon: Node3D
 var _aim := 0.0
 var _stride := 0.0
+var _stance := "standing"
 
 
 func _init() -> void:
@@ -88,8 +89,13 @@ func hold(weapon_scene: PackedScene) -> Node3D:
 	return _weapon
 
 
-## Drive the animation: ground speed in m/s and whether the rifle is shouldered.
-func animate(speed: float, aiming: bool, delta: float) -> void:
+## Drive the animation: ground speed in m/s, whether the rifle is shouldered,
+## and the stance ("standing", "crouching", "prone"). Crouched and prone
+## soldiers hold their shooting pose (their height matches the sim's hit box).
+func animate(speed: float, aiming: bool, delta: float, stance := "standing") -> void:
+	if stance != _stance:
+		_stance = stance
+		_tree.set("parameters/stance/transition_request", stance)
 	_aim = move_toward(_aim, 1.0 if aiming else 0.0, delta * aim_speed)
 	# Walk and jog are kept on the same step: both play one stride per
 	# stride length travelled, whichever is showing.
@@ -112,7 +118,7 @@ func freeze() -> void:
 
 func _build_tree() -> AnimationTree:
 	var root := AnimationNodeBlendTree.new()
-	for anim_name in ["idle", "walk", "run", "aim"]:
+	for anim_name in ["idle", "walk", "run", "aim", "crouch_aim", "prone_aim"]:
 		var node := AnimationNodeAnimation.new()
 		node.animation = anim_name
 		root.add_node(anim_name + "_clip", node)
@@ -141,7 +147,17 @@ func _build_tree() -> AnimationTree:
 	root.add_node("aim", aim)
 	root.connect_node("aim", 0, "move")
 	root.connect_node("aim", 1, "aim_clip")
-	root.connect_node("output", 0, "aim")
+
+	# Stance: standing uses the blends above; crouching and prone hold a pose.
+	var stance := AnimationNodeTransition.new()
+	stance.xfade_time = 0.35
+	for input in ["standing", "crouching", "prone"]:
+		stance.add_input(input)
+	root.add_node("stance", stance)
+	root.connect_node("stance", 0, "aim")
+	root.connect_node("stance", 1, "crouch_aim_clip")
+	root.connect_node("stance", 2, "prone_aim_clip")
+	root.connect_node("output", 0, "stance")
 
 	var tree := AnimationTree.new()
 	tree.tree_root = root

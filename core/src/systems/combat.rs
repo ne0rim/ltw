@@ -14,11 +14,15 @@
 //!
 //! The map's ground and objects (barricades) stop rounds: a body is only hit
 //! if the round reaches it first.
+//!
+//! The player's own soldier (the platoon commander) can't be killed, in dev
+//! mode or not (`tuning::PLAYER_UNKILLABLE`): rounds still stop on them, but
+//! do no harm.
 
 use std::collections::HashSet;
 
 use bevy_ecs::entity::Entity;
-use bevy_ecs::query::QueryData;
+use bevy_ecs::query::{Has, QueryData};
 use bevy_ecs::resource::Resource;
 use bevy_ecs::system::{Query, Res, ResMut};
 
@@ -26,8 +30,8 @@ use crate::map::ActiveMap;
 
 use crate::ballistics::{self, Body};
 use crate::components::{
-    Activity, FireControl, GoalFacing, Health, LifeState, MoveGoal, Side, Soldier, Stance,
-    Suppression, Transform, Velocity,
+    Activity, FireControl, GoalFacing, Health, LifeState, MoveGoal, PlayerBody, Side, Soldier,
+    Stance, Suppression, Transform, Velocity,
 };
 use crate::events::{SimEvent, SimEvents};
 use crate::rng::SimRng;
@@ -35,6 +39,9 @@ use crate::sim::SimClock;
 
 /// Tuning for shots and suppression. They'll move into data files later.
 pub mod tuning {
+    /// The player's soldier can't be killed (rounds still stop on them).
+    /// Set to false for the real thing.
+    pub const PLAYER_UNKILLABLE: bool = true;
     /// AI rounds pass through their own side this close to the shooter (m).
     pub const FRIENDLY_SAFE_DISTANCE: f32 = 40.0;
     /// Rounds passing this close to someone suppress them (m).
@@ -96,6 +103,14 @@ pub struct Target {
     activity: &'static mut Activity,
     fire: &'static mut FireControl,
     velocity: &'static mut Velocity,
+    player_body: Has<PlayerBody>,
+}
+
+impl TargetItem<'_, '_> {
+    /// The player's soldier, whoever is driving it: can't be killed.
+    fn unkillable(&self) -> bool {
+        tuning::PLAYER_UNKILLABLE && self.player_body
+    }
 }
 
 pub fn resolve_shots(
@@ -207,13 +222,17 @@ pub fn resolve_shots(
             }
         }
 
-        // One hit kills.
+        // One hit kills (but not the player).
         if let Some((i, _)) = hit {
-            killed.insert(i);
             let (victim, victim_id, victim_side, _) = people[i];
-            if let Ok(mut t) = targets.get_mut(victim) {
-                kill(&mut t);
+            let Ok(mut t) = targets.get_mut(victim) else {
+                continue;
+            };
+            if t.unkillable() {
+                continue;
             }
+            killed.insert(i);
+            kill(&mut t);
             events.push(SimEvent::SoldierKilled {
                 soldier_id: victim_id,
                 side: victim_side,
@@ -338,6 +357,72 @@ mod tests {
             .filter(|s| s.life == LifeState::Dead)
             .count();
         assert_eq!(dead_count, 1);
+    }
+
+    /// Fire `n` dead-accurate rounds at the player's chest, as the nearest
+    /// Red soldier.
+    fn shoot_the_player(sim: &mut Sim, n: usize) -> Vec<SimEvent> {
+        use super::{Aim, PendingShots, ShotRequest};
+        let me = sim.soldiers().into_iter().find(|s| s.is_player).unwrap();
+        let red = sim
+            .soldiers()
+            .into_iter()
+            .filter(|s| s.side == Side::Red)
+            .min_by(|a, b| a.position[2].total_cmp(&b.position[2]).reverse())
+            .unwrap();
+        let shooter = sim.soldier_entity(red.id).unwrap();
+        // Straight down from 3 m above their head, so nobody else is in the way.
+        let chest = [me.position[0], me.position[1] + 1.2, me.position[2]];
+        let origin = [chest[0], chest[1] + 3.0, chest[2]];
+        let dir = [
+            chest[0] - origin[0],
+            chest[1] - origin[1],
+            chest[2] - origin[2],
+        ];
+        for _ in 0..n {
+            sim.world_mut()
+                .resource_mut::<PendingShots>()
+                .0
+                .push(ShotRequest {
+                    shooter,
+                    origin,
+                    aim: Aim::Direction(dir),
+                    sigma_mrad: 0.0,
+                    max_range: 1000.0,
+                    spare_close_friends: false,
+                });
+        }
+        run(sim, 0.1)
+    }
+
+    #[test]
+    fn the_players_soldier_cannot_be_killed_in_or_out_of_dev_mode() {
+        let (mut sim, _) = two_platoons();
+        sim.world_mut()
+            .query::<&mut FireMode>()
+            .iter_mut(sim.world_mut())
+            .for_each(|mut m| *m = FireMode::HoldFire);
+        let me = sim.soldiers().into_iter().find(|s| s.is_player).unwrap().id;
+        // (In dev mode both platoons are the AI's and may shoot each other,
+        // so only the player's death counts here.)
+        let killed = |events: &[SimEvent]| {
+            events.iter().any(
+                |e| matches!(e, SimEvent::SoldierKilled { soldier_id, .. } if *soldier_id == me),
+            )
+        };
+
+        // In command.
+        let events = shoot_the_player(&mut sim, 20);
+        assert!(!killed(&events));
+        assert_eq!(soldier(&mut sim, me).life, LifeState::Healthy);
+        // The rounds stopped on the player.
+        assert!(sim.soldiers().iter().all(|s| s.life != LifeState::Dead));
+
+        // Dev mode (the AI drives the body).
+        sim.hand_over_to_ai();
+        let events = shoot_the_player(&mut sim, 20);
+        assert!(!killed(&events));
+        assert_eq!(soldier(&mut sim, me).life, LifeState::Healthy);
     }
 
     #[test]

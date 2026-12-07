@@ -182,6 +182,20 @@ pub fn attack_sites(
     })
 }
 
+/// Up to `n` of `points`, spread round `centre` by bearing (so a ring of
+/// defenders is watched from all sides, not just one).
+pub fn spread_out(points: &[[f32; 3]], centre: [f32; 3], n: usize) -> Vec<[f32; 3]> {
+    if points.len() <= n {
+        return points.to_vec();
+    }
+    let mut by_bearing: Vec<(f32, [f32; 3])> =
+        points.iter().map(|p| (bearing(centre, *p), *p)).collect();
+    by_bearing.sort_by(|a, b| a.0.total_cmp(&b.0));
+    (0..n)
+        .map(|i| by_bearing[i * by_bearing.len() / n].1)
+        .collect()
+}
+
 /// Compass bearing (radians, clockwise from north = -Z) from `a` to `b`.
 pub fn bearing(a: [f32; 3], b: [f32; 3]) -> f32 {
     (b[0] - a[0]).atan2(-(b[2] - a[2]))

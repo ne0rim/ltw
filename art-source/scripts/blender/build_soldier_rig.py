@@ -10,6 +10,13 @@ Exports client/assets/models/characters/soldier_rig.glb with:
       walk  - rifle at low ready, about WALK_SPEED m/s
       run   - jog with the rifle at low ready, about RUN_SPEED m/s
       aim   - standing, rifle shouldered (firing, reloading)
+      crouch_aim - crouched low, rifle shouldered (head about 1.3 m up)
+      prone_aim  - lying on the ground, chest up, rifle level (head about
+                   0.45 m up, head and shoulders over the soldier's
+                   position, legs out behind)
+
+The crouch and prone heights match the sim's hit boxes for those stances
+(ballistics::body_height), so what the player sees is what they can hit.
 
 How they are made: both hands are placed on the rifle's grips with IK, the
 feet follow procedural stepping paths with IK, and the result is baked to
@@ -59,6 +66,9 @@ LOW_READY = dict(butt=Vector((-0.14, -0.12, 1.33)), pitch=-38.0, yaw=14.0, roll=
                  left_slide=-0.10)
 AIM = dict(butt=Vector((-0.12, -0.08, 1.47)), pitch=0.0, yaw=0.0, roll=0.0,
            left_slide=-0.04)
+
+# How far the hips drop when crouching (the head ends up about 1.3 m up).
+CROUCH_DROP = 0.42
 
 WALK_SPEED = 1.3
 RUN_SPEED = 2.6
@@ -299,6 +309,59 @@ def anim_aim(rig, ctl):
     return n
 
 
+def anim_crouch_aim(rig, ctl):
+    """Crouched low to shoot: hips dropped, left foot forward, right heel up."""
+    n = 60
+    for f in range(n + 1):
+        t = f / n * 2 * math.pi
+        breathe = 0.5 * math.sin(t)
+        key_bone(rig, "Root", f, loc=(0, 0, -CROUCH_DROP))
+        upper_body(rig, f, twist=30, lean=14, breathe=breathe, head_pitch=24, head_yaw=-10)
+        ctl.place_foot("Left", -0.20, 0.0, 0.0, f)
+        ctl.place_foot("Right", 0.24, 0.0, -28.0, f)
+    return n
+
+
+# Prone: the whole body tipped forward about the feet, then moved back so the
+# head and shoulders sit over the soldier's position (where the sim's prone
+# hit box is) and lifted so the chest rests on the ground.
+PRONE_TIP = 90.0
+PRONE_SHIFT = Vector((0.0, 1.50, 0.13))
+PRONE_CHEST_UP = 32.0      # degrees the back arches to lift the chest
+
+
+def prone_matrix():
+    return Matrix.Translation(PRONE_SHIFT) @ Matrix.Rotation(math.radians(PRONE_TIP), 4, 'X')
+
+
+def anim_prone_aim(rig, ctl):
+    n = 60
+    m = prone_matrix()
+    for f in range(n + 1):
+        t = f / n * 2 * math.pi
+        breathe = 0.4 * math.sin(t)
+        # Root's rest frame is the world's, so its pose is the prone matrix
+        # (Euler like every other key: the rig's bones use XYZ rotation).
+        key_bone(rig, "Root", f, rot=(PRONE_TIP, 0, 0), loc=PRONE_SHIFT)
+        # Arch the back to lift the chest; neck and head bend back to look ahead.
+        up = PRONE_CHEST_UP
+        key_bone(rig, "Spine", f, rot=(-up * 0.45, 0, 0))
+        key_bone(rig, "Chest", f, rot=(-up * 0.35 + breathe, -6, 0))
+        key_bone(rig, "UpperChest", f, rot=(-up * 0.20, -6, 0))
+        look = PRONE_TIP - up
+        key_bone(rig, "Neck", f, rot=(-look * 0.45, 4, 0))
+        key_bone(rig, "Head", f, rot=(-look * 0.45, 4, 0))
+        # Legs straight out behind, a little apart, toes down.
+        for side, spread in (("Left", 0.06), ("Right", -0.06)):
+            foot = ctl.foot[side]
+            mw = m @ ctl.foot_rest[side]
+            foot.location = mw.translation + Vector((spread, 0.0, 0.0))
+            foot.rotation_quaternion = mw.to_quaternion()
+            foot.keyframe_insert("location", frame=f)
+            foot.keyframe_insert("rotation_quaternion", frame=f)
+    return n
+
+
 def anim_gait(rig, ctl, speed, frames, stance, lift, bob, sink, lean, heel, toe):
     """One full stride (two steps) in place. stance = fraction of the cycle a
     foot is on the ground; the ground slides back under it at `speed`."""
@@ -337,7 +400,26 @@ ANIMS = {
     "run": (lambda r, c: anim_gait(r, c, RUN_SPEED, 22, stance=0.42, lift=0.15, bob=0.025,
                                    sink=0.045, lean=9, heel=8, toe=30), LOW_READY),
     "aim": (anim_aim, AIM),
+    # Shouldered like "aim", at the posed right shoulder (see shoulder_carry).
+    "crouch_aim": (anim_crouch_aim, "shoulder"),
+    "prone_aim": (anim_prone_aim, "shoulder"),
 }
+
+# Where the butt sits relative to the right shoulder joint when aiming
+# (measured from the standing "aim" pose when it's baked).
+_aim_butt_offset = None
+
+
+def shoulder_joint(rig):
+    pb = rig.pose.bones["RightUpperArm"]
+    return (rig.matrix_world @ pb.matrix).translation
+
+
+def shoulder_carry(rig):
+    """AIM, moved so the butt is where it is on the standing aimer's shoulder."""
+    spec = dict(AIM)
+    spec["butt"] = shoulder_joint(rig) + _aim_butt_offset
+    return spec
 
 
 def bake(rig, ctl, name, make, carry):
@@ -345,8 +427,13 @@ def bake(rig, ctl, name, make, carry):
     n = make(rig, ctl)
     # Place the rifle against the posed chest (frame 0), so the stance's twist
     # and lean don't swing it out of the hands.
+    global _aim_butt_offset
     bpy.context.scene.frame_set(0)
     bpy.context.view_layer.update()
+    if carry == "shoulder":
+        carry = shoulder_carry(rig)
+    elif carry is AIM:
+        _aim_butt_offset = AIM["butt"] - shoulder_joint(rig)
     ctl.carry(carry)
     bpy.context.scene.frame_start, bpy.context.scene.frame_end = 0, n
     bpy.ops.object.select_all(action='DESELECT')
