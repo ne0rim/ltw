@@ -55,6 +55,68 @@ fn hill_map_rises_100_m_to_a_peak_in_the_north_east_corner() {
 }
 
 #[test]
+fn the_hill_has_spurs_draws_and_a_stream_and_can_be_walked() {
+    let map = data::map("hill").unwrap();
+    let mean = |x: f32, z: f32| {
+        let (mut sum, mut n) = (0.0, 0.0);
+        for i in -3..=3 {
+            for j in -3..=3 {
+                sum += map.height_at(x + i as f32 * 2.0, z + j as f32 * 2.0);
+                n += 1.0;
+            }
+        }
+        sum / n
+    };
+    // 270 m out from the summit, going round from south to west: up onto the
+    // south spur, down into the central draw, up onto the west spur.
+    let round = |bearing: f32| {
+        let b = bearing.to_radians();
+        mean(440.0 + 270.0 * b.sin(), -440.0 - 270.0 * b.cos())
+    };
+    let best = |from: i32, to: i32| {
+        (from..=to)
+            .map(|b| round(b as f32))
+            .fold(f32::MIN, f32::max)
+    };
+    let low = (200..=240)
+        .map(|b| round(b as f32))
+        .fold(f32::MAX, f32::min);
+    let (south, west) = (best(185, 205), best(240, 262));
+    assert!(
+        south - low > 8.0 && west - low > 8.0,
+        "spurs {south:.0} and {west:.0} m, draw {low:.0} m"
+    );
+    // Walking straight from Blue's start to the summit crosses a stream
+    // bed, lower than both the start and everything after it.
+    let blue = map.forces.iter().find(|f| f.side == Side::Blue).unwrap();
+    let start = blue.position;
+    let along: Vec<f32> = (0..=200)
+        .map(|i| {
+            let t = i as f32 / 200.0;
+            map.height_at(
+                start[0] + (440.0 - start[0]) * t,
+                start[2] + (-440.0 - start[2]) * t,
+            )
+        })
+        .collect();
+    let bed = along.iter().copied().fold(f32::MAX, f32::min);
+    assert!(
+        bed < start[1] - 2.0,
+        "no stream: bed {bed:.1}, start {:.1}",
+        start[1]
+    );
+    // Nowhere is too steep for the player to walk (45 degrees).
+    let h = map.heights.as_ref().unwrap();
+    for iz in 1..h.samples - 1 {
+        for ix in 1..h.samples - 1 {
+            let gx = (h.at(ix + 1, iz) - h.at(ix - 1, iz)) / (2.0 * h.cell_m);
+            let gz = (h.at(ix, iz + 1) - h.at(ix, iz - 1)) / (2.0 * h.cell_m);
+            assert!(gx.hypot(gz) < 1.0, "too steep at sample {ix}, {iz}");
+        }
+    }
+}
+
+#[test]
 fn forces_start_at_the_foot_and_on_the_top() {
     let map = data::map("hill").unwrap();
     let blue = map.forces.iter().find(|f| f.side == Side::Blue).unwrap();
@@ -310,6 +372,72 @@ fn the_map_has_woods_and_boulders_on_the_ground() {
 }
 
 #[test]
+fn the_ground_is_forest_under_trees_and_stones_in_the_stream() {
+    let map = data::map("hill").unwrap();
+    let cover = map.cover.as_ref().expect("it has ground cover");
+    let at = |x: f32, z: f32| cover.at(map.size_m, x, z);
+    for t in map.objects.iter().filter(|o| o.kind == ObjectKind::Tree) {
+        let g = at(t.position[0], t.position[2]);
+        assert!(g.forest > 0.4, "no forest floor under a tree: {g:?}");
+    }
+    let stones = cover.bytes.as_chunks::<4>().0;
+    let stones = stones.iter().filter(|c| c[1] > 200 && c[3] > 100).count();
+    assert!(stones > 500, "only {stones} squares of stream bed");
+    // The open summit is neither.
+    let top = at(440.0, -440.0);
+    assert!(top.forest < 0.1 && top.bare < 0.5, "{top:?}");
+}
+
+#[test]
+fn logs_and_stumps_lie_in_the_woods_and_stop_rounds() {
+    let map = data::map("hill").unwrap();
+    for kind in [ObjectKind::Log, ObjectKind::Stump] {
+        let all: Vec<&MapObject> = map.objects.iter().filter(|o| o.kind == kind).collect();
+        assert!(all.len() > 40, "only {} {kind:?}s", all.len());
+        for o in &all {
+            let ground = map.height_at(o.position[0], o.position[2]);
+            assert!(o.position[1] <= ground && o.position[1] > ground - 0.3);
+        }
+        // Straight down onto one: it's in the way before the ground is.
+        let o = all[0];
+        let above = [o.position[0], o.position[1] + 5.0, o.position[2]];
+        let hit = map.obstruction(above, [0.0, -1.0, 0.0], 10.0);
+        assert!(hit.is_some_and(|t| t < 5.0 - o.height_m * 0.9), "{hit:?}");
+    }
+}
+
+#[test]
+fn ammo_boxes_wait_inside_the_woods_below_the_summit() {
+    let map = data::map("hill").unwrap();
+    let summit = [440.0, 0.0, -440.0];
+    let forward: Vec<&MapObject> = map
+        .objects
+        .iter()
+        .filter(|o| o.kind == ObjectKind::AmmoBox && flat(o.position, summit) < 250.0)
+        .collect();
+    assert!(
+        forward.len() >= 3,
+        "only {} forward ammo boxes",
+        forward.len()
+    );
+    for b in forward {
+        // Out of the summit's field of fire, among trees, room to stand,
+        // and on the ground.
+        assert!(flat(b.position, summit) > 95.0);
+        let near = |r: f32| {
+            map.objects
+                .iter()
+                .filter(|o| o.kind == ObjectKind::Tree && flat(o.position, b.position) < r)
+                .count()
+        };
+        assert!(near(15.0) >= 3, "not in the woods: {:?}", b.position);
+        assert_eq!(near(2.5), 0, "a trunk in the way at {:?}", b.position);
+        let ground = map.height_at(b.position[0], b.position[2]);
+        assert!((b.position[1] - ground).abs() < 0.05);
+    }
+}
+
+#[test]
 fn nothing_grows_on_the_starts_the_summit_or_the_barricades() {
     let map = data::map("hill").unwrap();
     let blue = map.forces.iter().find(|f| f.side == Side::Blue).unwrap();
@@ -353,4 +481,127 @@ fn tree_trunks_and_boulders_stop_rounds() {
             "{kind:?} didn't stop the round ({hit:?})"
         );
     }
+}
+
+// ---------------------------------------------------------------- Mortain
+
+fn mortain() -> crate::map::MapDef {
+    data::map("mortain").expect("the Mortain map is embedded")
+}
+
+#[test]
+fn mortain_is_a_battalion_on_a_hill_and_in_a_town_against_six_platoons() {
+    let map = mortain();
+    assert_eq!(map.size_m, 2048.0);
+    let blue: Vec<_> = map.forces.iter().filter(|f| f.side == Side::Blue).collect();
+    let red: Vec<_> = map.forces.iter().filter(|f| f.side == Side::Red).collect();
+    assert_eq!((blue.len(), red.len()), (12, 6));
+    assert_eq!(blue.iter().filter(|f| f.led_by_player).count(), 1);
+    // Every defending platoon has three section walls at its post, facing
+    // its way, each a metre high above the floor of the trench behind it.
+    for f in &blue {
+        let facing = f.yaw();
+        let walls: Vec<&MapObject> = map
+            .objects
+            .iter()
+            .filter(|o| o.kind == ObjectKind::Barricade && flat(o.position, f.position) < 45.0)
+            .collect();
+        assert_eq!(walls.len(), 3, "{} has {} walls", f.name, walls.len());
+        for w in walls {
+            let turn = (w.defender_yaw() - facing).rem_euclid(2.0 * PI);
+            assert!(
+                turn.min(2.0 * PI - turn) < 0.6,
+                "{}'s wall faces away",
+                f.name
+            );
+            let (a, b) = w.firing_line(0.5);
+            let behind = [(a[0] + b[0]) / 2.0, 0.0, (a[2] + b[2]) / 2.0];
+            // A metre of wall in front of whoever kneels in it.
+            let kneel = map.height_at(behind[0], behind[2]);
+            let cover = w.position[1] + w.height_m - kneel;
+            assert!(
+                (cover - 1.0).abs() < 0.1,
+                "{}: {cover:.2} m of cover",
+                f.name
+            );
+        }
+    }
+    let count = |k: ObjectKind| map.objects.iter().filter(|o| o.kind == k).count();
+    assert!(count(ObjectKind::Building) > 100, "a town");
+    assert!(count(ObjectKind::Hedgerow) > 1000, "hedgerow country");
+    assert!(count(ObjectKind::Tree) > 5000, "woods");
+}
+
+#[test]
+fn mortain_can_be_walked_outside_the_trenches() {
+    let map = mortain();
+    let posts: Vec<[f32; 3]> = map
+        .forces
+        .iter()
+        .filter(|f| f.side == Side::Blue)
+        .map(|f| f.position)
+        .collect();
+    let h = map.heights.as_ref().unwrap();
+    let mut steep = 0;
+    for iz in 1..h.samples - 1 {
+        for ix in 1..h.samples - 1 {
+            let gx = (h.at(ix + 1, iz) - h.at(ix - 1, iz)) / (2.0 * h.cell_m);
+            let gz = (h.at(ix, iz + 1) - h.at(ix, iz - 1)) / (2.0 * h.cell_m);
+            if gx.hypot(gz) < 1.0 {
+                continue;
+            }
+            let p = [
+                h.origin[0] + ix as f32 * h.cell_m,
+                0.0,
+                h.origin[1] + iz as f32 * h.cell_m,
+            ];
+            // The trenches and foxholes have steep sides.
+            if !posts.iter().any(|q| flat(*q, p) < 45.0) {
+                steep += 1;
+            }
+        }
+    }
+    assert_eq!(steep, 0, "{steep} samples too steep to walk");
+}
+
+#[test]
+fn buildings_and_hedgerow_banks_stop_rounds() {
+    let map = mortain();
+    for kind in [ObjectKind::Building, ObjectKind::Hedgerow] {
+        let o = map.objects.iter().find(|o| o.kind == kind).unwrap();
+        let yaw = o.yaw();
+        let front = [-yaw.sin(), -yaw.cos()];
+        let from = [
+            o.position[0] + front[0] * 20.0,
+            o.position[1] + 0.8,
+            o.position[2] + front[1] * 20.0,
+        ];
+        let hit = map.obstruction(from, [-front[0], 0.0, -front[1]], 40.0);
+        assert!(hit.is_some_and(|t| t < 20.0), "{kind:?}: {hit:?}");
+    }
+}
+
+#[test]
+fn mortain_defenders_man_their_trenches_and_the_enemy_attacks() {
+    let mut sim = Sim::new(SimConfig::default());
+    sim.start_map("mortain").unwrap();
+    run(&mut sim, 45.0);
+    let units = sim.units();
+    let platoons = |side: Side| {
+        units
+            .iter()
+            .filter(move |u| u.side == side && u.parent_id.is_none())
+            .collect::<Vec<_>>()
+    };
+    // The AI platoons go into prepared defence (the player's waits for orders).
+    let prepared = platoons(Side::Blue)
+        .iter()
+        .filter(|u| u.playbook == Some(Playbook::PreparedDefence))
+        .count();
+    assert_eq!(prepared, 11);
+    assert!(
+        platoons(Side::Red)
+            .iter()
+            .all(|u| matches!(u.task, Some(crate::components::TaskKind::Attack { .. })))
+    );
 }

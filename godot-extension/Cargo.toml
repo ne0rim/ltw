@@ -9,3 +9,11 @@ crate-type = ["cdylib"]
 [dependencies]
 godot = "0.5.5"
 ltw-core = { version = "0.1.0", path = "../core" }
+
+# The editor runs the debug build: optimise it anyway (the sim is too slow
+# unoptimised on a big map), keeping debug checks and symbols.
+[profile.dev]
+opt-level = 2
+
+[profile.dev.package."*"]
+opt-level = 3

@@ -186,7 +186,10 @@ func _match_player_weapon() -> void:
 ## Godot owns the player's body, so after a load put it where the sim says.
 func _restore_player() -> void:
 	var s := _sim.get_player_state()
-	_player.global_position = s.position
+	# The map may have been regenerated since the save: never start underground.
+	var at: Vector3 = s.position
+	at.y = maxf(at.y, _ground(at.x, at.z).y)
+	_player.global_position = at
 	_player.global_rotation.y = s.yaw
 	_player.velocity = Vector3.ZERO
 	_player.try_set_stance(s.stance as Player.Stance)

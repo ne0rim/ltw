@@ -14,6 +14,12 @@ const SOLDIER_LAYER := 2
 
 ## Name tags fade out beyond this distance (metres).
 @export var label_range := 35.0
+## Animated every frame within ANIM_FULL_M of the camera; this many times a
+## second out to ANIM_SLOW_M, and fewer beyond (m, Hz).
+const ANIM_FULL_M := 40.0
+const ANIM_MID_HZ := 15.0
+const ANIM_SLOW_M := 150.0
+const ANIM_SLOW_HZ := 4.0
 ## How quickly the capsule glides to the sim's position (higher = snappier).
 @export var follow_speed := 14.0
 
@@ -35,6 +41,9 @@ var _placed := false
 var _dead := false
 var _speed := 0.0
 var _last_pos := Vector3.ZERO
+var _anim_wait := 0.0
+var _camera_m := 0.0
+var _placed_label := false
 
 
 func _init() -> void:
@@ -106,11 +115,14 @@ func update_state(info: Dictionary, ground_y: float) -> void:
 		_placed = true
 	activity = info.activity
 	_stance = info.stance
-	var team: String = info.fire_team
-	var team_txt := (" %s" % team.substr(0, 1)) if team != "" else ""
-	var doing := "" if activity == "idle" else " · %s" % activity
-	_label.text = "%s %s\n%s%s · %d+%d%s" % [info.rank, info.name, info.role_abbrev, team_txt,
-		info.rounds_in_weapon, info.reserve_rounds, doing]
+	# The label only shows up close: don't rebuild its text for the rest.
+	if _camera_m < label_range + 10.0 or not _placed_label:
+		_placed_label = true
+		var team: String = info.fire_team
+		var team_txt := (" %s" % team.substr(0, 1)) if team != "" else ""
+		var doing := "" if activity == "idle" else " · %s" % activity
+		_label.text = "%s %s\n%s%s · %d+%d%s" % [info.rank, info.name, info.role_abbrev, team_txt,
+			info.rounds_in_weapon, info.reserve_rounds, doing]
 	if info.life == "dead" and not _dead:
 		_lie_down()
 	if info.weapon_id != _weapon_id:
@@ -168,13 +180,28 @@ func _process(delta: float) -> void:
 	rotation.y = lerp_angle(rotation.y, _target_yaw, k)
 	if _dead or delta <= 0.0:
 		return
+	# Far-off soldiers are animated less often: nobody sees the difference,
+	# and hundreds of full-rate skeletons cost a lot.
+	var cam := get_viewport().get_camera_3d()
+	_camera_m = global_position.distance_to(cam.global_position) if cam else 0.0
+	_anim_wait += delta
+	var every := 0.0
+	if _camera_m > ANIM_SLOW_M:
+		every = 1.0 / ANIM_SLOW_HZ
+	elif _camera_m > ANIM_FULL_M:
+		every = 1.0 / ANIM_MID_HZ
+	if _anim_wait < every:
+		return
+	var dt := _anim_wait
+	_anim_wait = 0.0
 	# Ground speed as seen on screen, smoothed so the gait doesn't flicker.
 	var moved := position - _last_pos
 	_last_pos = position
-	var ground_speed := Vector2(moved.x, moved.z).length() / delta
-	_speed = lerpf(_speed, ground_speed, 1.0 - exp(-6.0 * delta))
+	var ground_speed := Vector2(moved.x, moved.z).length() / dt
+	_speed = lerpf(_speed, ground_speed, 1.0 - exp(-6.0 * dt))
 	var aiming := activity == "firing" or activity == "reloading"
-	_body.animate(_speed, aiming, delta, _stance)
+	_body.animate(_speed, aiming, dt, _stance)
+	_body.advance(dt)
 
 
 func _set_weapon(weapon_id: String) -> void:

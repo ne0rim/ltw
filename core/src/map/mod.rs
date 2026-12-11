@@ -8,6 +8,7 @@
 //!   and forces. See [`MapDef`].
 //! - `heights.bin`: the elevation grid, row by row along +Z, as little-endian
 //!   `f32` metres (see [`terrain`]).
+//! - `ground.bin`: what the ground is made of (see [`cover`]).
 //!
 //! Maps are made by the generator (`cargo run --bin mapgen`) and can be edited
 //! by hand afterwards. They are embedded into the core when it is built; add a
@@ -30,6 +31,7 @@
 //!
 //! The AI commander picks the playbook for the task (see `systems::command`).
 
+pub mod cover;
 pub mod index;
 pub mod objects;
 pub mod terrain;
@@ -44,6 +46,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::components::{Controller, Mission, Side, TaskKind};
 
+pub use cover::{Ground, GroundCover, GroundDef};
 pub use index::ObjectIndex;
 pub use objects::{MapObject, ObjectKind};
 pub use terrain::{Heightfield, TerrainDef};
@@ -58,13 +61,19 @@ pub struct MapDef {
     /// Layout of the elevation grid. None = flat ground at height 0.
     #[serde(default)]
     pub terrain: Option<TerrainDef>,
-    /// Things placed on the map: barricades for now.
+    /// Layout of the ground cover grid. None = grass everywhere.
+    #[serde(default)]
+    pub ground: Option<GroundDef>,
+    /// Things placed on the map: barricades, trees, rocks and so on.
     #[serde(default)]
     pub objects: Vec<MapObject>,
     pub forces: Vec<ForceDef>,
     /// The elevation grid, loaded from `heights.bin` (not part of the JSON).
     #[serde(skip)]
     pub heights: Option<Arc<Heightfield>>,
+    /// What the ground is made of, loaded from `ground.bin` (not in the JSON).
+    #[serde(skip)]
+    pub cover: Option<Arc<GroundCover>>,
     /// Where each object is (built by [`MapDef::prepare`], not saved).
     #[serde(skip)]
     pub index: Option<Arc<ObjectIndex>>,
@@ -105,6 +114,19 @@ impl MapDef {
     /// How far a bullet from `origin` along `dir` (unit length) gets before
     /// the ground or an object stops it (None = nothing within `max`).
     pub fn obstruction(&self, origin: [f32; 3], dir: [f32; 3], max: f32) -> Option<f32> {
+        self.obstruction_past(origin, dir, max, 0.0)
+    }
+
+    /// As [`MapDef::obstruction`], but an object the round would meet within
+    /// `own_cover` metres of `origin` doesn't stop it: it's the shooter's own
+    /// cover, which they fire over or round. (The ground still does.)
+    pub fn obstruction_past(
+        &self,
+        origin: [f32; 3],
+        dir: [f32; 3],
+        max: f32,
+        own_cover: f32,
+    ) -> Option<f32> {
         let ground = self
             .heights
             .as_ref()
@@ -117,6 +139,7 @@ impl MapDef {
         let objects = candidates
             .into_iter()
             .filter_map(|id| self.objects[id as usize].raycast(origin, dir, max))
+            .filter(|t| *t >= own_cover)
             .min_by(f32::total_cmp);
         match (ground, objects) {
             (Some(a), Some(b)) => Some(a.min(b)),

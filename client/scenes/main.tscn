@@ -7,14 +7,14 @@
 [ext_resource type="Script" uid="uid://jkekbtlu1yix" path="res://scripts/platoon_view.gd" id="5_platoon"]
 [ext_resource type="Script" uid="uid://d18rcc0cqd6eo" path="res://scripts/command_input.gd" id="6_command"]
 [ext_resource type="Script" uid="uid://dcwdcb1vtn8k" path="res://scripts/map_objects.gd" id="8_objects"]
-[ext_resource type="Script" path="res://scripts/grass_field.gd" id="9_grass"]
-[ext_resource type="Script" path="res://scripts/dev_camera.gd" id="10_devcam"]
+[ext_resource type="Script" uid="uid://8v16b375lvup" path="res://scripts/grass_field.gd" id="9_grass"]
+[ext_resource type="Script" uid="uid://b3qys23nay7lg" path="res://scripts/dev_camera.gd" id="10_devcam"]
 
 [sub_resource type="ProceduralSkyMaterial" id="Sky_mat"]
-sky_top_color = Color(0.45, 0.45, 0.45, 1)
-sky_horizon_color = Color(0.8, 0.8, 0.8, 1)
-ground_bottom_color = Color(0.25, 0.25, 0.25, 1)
-ground_horizon_color = Color(0.8, 0.8, 0.8, 1)
+sky_top_color = Color(0.44, 0.51, 0.58, 1)
+sky_horizon_color = Color(0.72, 0.75, 0.77, 1)
+ground_bottom_color = Color(0.22, 0.23, 0.19, 1)
+ground_horizon_color = Color(0.72, 0.75, 0.77, 1)
 
 [sub_resource type="Sky" id="Sky_1"]
 sky_material = SubResource("Sky_mat")
@@ -23,15 +23,22 @@ sky_material = SubResource("Sky_mat")
 background_mode = 2
 sky = SubResource("Sky_1")
 ambient_light_source = 3
-ambient_light_energy = 0.6
+ambient_light_energy = 0.75
 tonemap_mode = 2
+ssao_enabled = true
+ssao_radius = 1.5
+ssao_intensity = 1.5
 fog_enabled = true
-fog_light_color = Color(0.78, 0.78, 0.78, 1)
+fog_light_color = Color(0.68, 0.72, 0.75, 1)
+fog_sun_scatter = 0.05
 fog_density = 0.0012
+fog_aerial_perspective = 0.4
 adjustment_enabled = true
+adjustment_saturation = 0.9
 
 [node name="Main" type="Node3D" unique_id=1677297843]
 script = ExtResource("1_main")
+map_id = "mortain"
 
 [node name="SimBridge" type="SimBridge" parent="." unique_id=1137151572]
 
@@ -40,15 +47,20 @@ environment = SubResource("Env_1")
 
 [node name="Sun" type="DirectionalLight3D" parent="." unique_id=1431456021]
 transform = Transform3D(0.866025, -0.353553, 0.353553, 0, 0.707107, 0.707107, -0.5, -0.612372, 0.612372, 0, 50, 0)
+light_color = Color(1, 0.96, 0.89, 1)
+light_energy = 1.15
+light_angular_distance = 1.0
 shadow_enabled = true
 directional_shadow_max_distance = 250.0
 
 [node name="Terrain" type="Node3D" parent="." unique_id=2102137708]
 script = ExtResource("2_terrain")
+size_m = 2048.0
+cell_size_m = 0.5
 
 [node name="Player" parent="." unique_id=1749561026 instance=ExtResource("3_player")]
 
-[node name="Grass" type="Node3D" parent="." node_paths=PackedStringArray("terrain", "focus")]
+[node name="Grass" type="Node3D" parent="." unique_id=1361191270 node_paths=PackedStringArray("terrain", "focus")]
 script = ExtResource("9_grass")
 terrain = NodePath("../Terrain")
 focus = NodePath("../Player")
@@ -68,7 +80,7 @@ sim = NodePath("../SimBridge")
 platoon = NodePath("../Platoon")
 player = NodePath("../Player")
 
-[node name="DevCamera" type="Node3D" parent="." node_paths=PackedStringArray("terrain", "platoon")]
+[node name="DevCamera" type="Node3D" parent="." unique_id=1421434446 node_paths=PackedStringArray("terrain", "platoon")]
 script = ExtResource("10_devcam")
 terrain = NodePath("../Terrain")
 platoon = NodePath("../Platoon")

@@ -1,5 +1,6 @@
 //! Objects placed on a map: barricades (sandbag walls) that stop bullets and
-//! that defenders fight from, ammo boxes, trees and boulders.
+//! that defenders fight from, ammo boxes, trees, boulders, logs, stumps,
+//! hedgerows and buildings.
 //!
 //! Every object is a box standing on the ground (`length_m` across its front,
 //! `thickness_m` front to back, `height_m` tall); that box is what stops
@@ -24,6 +25,17 @@ pub enum ObjectKind {
     Tree,
     /// A large rock: stops bullets, cover to kneel behind.
     Boulder,
+    /// A fallen trunk, lying along its length: stops bullets, cover to lie
+    /// behind.
+    Log,
+    /// A tree stump: stops bullets, cover for one.
+    Stump,
+    /// A hedgerow: an earth bank topped with bushes, along a field's edge.
+    /// The bank stops bullets; soldiers fight from behind it.
+    Hedgerow,
+    /// A building (stone walls): stops bullets and blocks sight. `variant`
+    /// says which: 0-3 a house, 8 a church, 9 a church tower.
+    Building,
 }
 
 impl ObjectKind {
@@ -33,6 +45,10 @@ impl ObjectKind {
             Self::AmmoBox => "ammo_box",
             Self::Tree => "tree",
             Self::Boulder => "boulder",
+            Self::Log => "log",
+            Self::Stump => "stump",
+            Self::Hedgerow => "hedgerow",
+            Self::Building => "building",
         }
     }
 }

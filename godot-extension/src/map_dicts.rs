@@ -3,8 +3,8 @@
 //! GDScript exactly the same shapes.
 
 use godot::builtin::{
-    Color, PackedColorArray, PackedFloat32Array, PackedInt32Array, PackedVector3Array, VarArray,
-    VarDictionary, Vector3, vdict,
+    Color, PackedByteArray, PackedColorArray, PackedFloat32Array, PackedInt32Array,
+    PackedVector3Array, VarArray, VarDictionary, Vector3, vdict,
 };
 use godot::meta::ToGodot;
 
@@ -51,6 +51,20 @@ pub fn terrain_chunk(h: &Heightfield, spec: ChunkSpec, range: (f32, f32)) -> Var
         "normals" => &normals.to_variant(),
         "colors" => &colors.to_variant(),
         "indices" => &indices.to_variant(),
+    }
+}
+
+/// What the ground is made of: cells (per side) and data, four bytes a cell
+/// (forest floor, bare earth, rock, damp), row by row from the north-west
+/// corner. Empty if the map has no ground cover.
+pub fn ground_cover(map: &MapDef) -> VarDictionary {
+    let Some(cover) = map.cover.as_deref() else {
+        return VarDictionary::new();
+    };
+    let data: PackedByteArray = cover.bytes.iter().copied().collect();
+    vdict! {
+        "cells" => &(cover.cells as i64).to_variant(),
+        "data" => &data.to_variant(),
     }
 }
 

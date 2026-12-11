@@ -208,6 +208,8 @@ mod tests {
             forces: Vec::new(),
             heights: None,
             index: None,
+            ground: None,
+            cover: None,
         };
         if indexed {
             map.prepare();

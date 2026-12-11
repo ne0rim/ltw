@@ -1,5 +1,5 @@
-//! Build script: make sure every map's `heights.bin` exists before the core
-//! is compiled (it embeds them with `include_bytes!`).
+//! Build script: make sure every map's `heights.bin` and `ground.bin` exist
+//! before the core is compiled (it embeds them with `include_bytes!`).
 //!
 //! The heights files are generated and not kept in git. On a fresh clone they
 //! are missing, which would stop the core (and the map generator, which is in
@@ -24,15 +24,17 @@ fn main() {
         if !dir.is_dir() {
             continue;
         }
-        let heights = dir.join("heights.bin");
-        println!("cargo:rerun-if-changed={}", heights.display());
-        if !heights.exists() {
-            fs::write(&heights, []).expect("write placeholder heights.bin");
-            println!(
-                "cargo:warning={} was missing; wrote an empty placeholder. \
-                 Generate the map with: cargo run --release --bin mapgen",
-                heights.display()
-            );
+        for name in ["heights.bin", "ground.bin"] {
+            let file = dir.join(name);
+            println!("cargo:rerun-if-changed={}", file.display());
+            if !file.exists() {
+                fs::write(&file, []).expect("write placeholder map file");
+                println!(
+                    "cargo:warning={} was missing; wrote an empty placeholder. \
+                     Generate the map with: cargo run --release --bin mapgen",
+                    file.display()
+                );
+            }
         }
     }
 }

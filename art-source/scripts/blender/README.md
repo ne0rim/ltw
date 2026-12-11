@@ -13,6 +13,7 @@ Weapons and the first-person arms are generated from code, then hand-edited in B
 | `build_boots_combat.py` | `boots_combat` | characters |
 | `build_shirt_woodland.py` | `shirt_woodland` | characters |
 | `build_soldier_rig.py` | `soldier_rig` | characters |
+| `build_environment.py` | `trees`, `rocks`, `deadwood`, `undergrowth` | environment |
 
 Shared helpers (not run on their own):
 
@@ -53,6 +54,13 @@ order: body, then clothing pieces, then the soldier rig.
 
 Add `-- --previews <folder>` to a character build to render check images
 (front, back, side, and a mid-stride pose).
+
+## Environment (trees, rocks, undergrowth)
+
+`build_environment.py` boils Poly Haven's scans (CC0) down to game models; see
+the notes at the top of it. Fetch the scans first with
+`art-source\scripts\get-polyhaven.ps1` (they go in `art-source/polyhaven`,
+which isn't kept in git). Keep the mesh names: the game looks them up.
 
 ## Files per model
 

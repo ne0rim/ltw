@@ -8,3 +8,6 @@
 # Python bytecode caches (from the Blender build scripts)
 __pycache__/
 *.pyc
+
+# Downloaded art sources (art-source/scripts/get-polyhaven.ps1 fetches them)
+art-source/polyhaven/

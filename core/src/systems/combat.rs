@@ -39,6 +39,9 @@ use crate::sim::SimClock;
 
 /// Tuning for shots and suppression. They'll move into data files later.
 pub mod tuning {
+    /// A shooter fires over or round cover this close to their muzzle (their
+    /// own sandbags, the trunk they lean out from) (m).
+    pub const OWN_COVER_M: f32 = 1.6;
     /// The player's soldier can't be killed (rounds still stop on them).
     /// Set to false for the real thing.
     pub const PLAYER_UNKILLABLE: bool = true;
@@ -171,9 +174,9 @@ pub fn resolve_shots(
         // Rounds carry on past a point they were aimed at.
         let reach = (aim_distance * 1.5).min(shot.max_range);
         // The ground and objects (barricades) stop rounds.
-        let blocked = map
-            .as_deref()
-            .and_then(|m| m.0.obstruction(shot.origin, dir, reach));
+        let blocked = map.as_deref().and_then(|m| {
+            m.0.obstruction_past(shot.origin, dir, reach, tuning::OWN_COVER_M)
+        });
         let reach = blocked.unwrap_or(reach);
         let close_friend = |i: usize| {
             shot.spare_close_friends

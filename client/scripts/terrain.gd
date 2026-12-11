@@ -39,8 +39,12 @@ extends Node3D
 
 @export_group("Look")
 ## Spacing of the reference grid painted on the ground (0 turns it off).
-@export var grid_spacing_m: float = 10.0:
+@export var grid_spacing_m: float = 0.0:
 	set(v): grid_spacing_m = maxf(v, 0.0); _update_material()
+
+## The ground's textures (made by build_environment.py).
+const GROUND_TEXTURES := "res://assets/textures/ground/%s_%s.jpg"
+const SURFACES := ["grass", "moss", "leaves", "stones", "rock"]
 
 @export_group("Map terrain")
 ## Side of a terrain chunk (m).
@@ -93,6 +97,9 @@ var _detail_checked_at := Vector3.INF
 ## True once the terrain comes from the map (the core's data): no noise
 ## generation, no regeneration when settings change.
 var _from_map := false
+# The map's ground cover (see _load_cover): forest floor, bare earth, rock,
+# damp, one pixel a square. Null if the map has none.
+var _cover: Image
 
 
 func _ready() -> void:
@@ -155,8 +162,11 @@ func load_map(source: Object, focus: Node3D) -> bool:
 		_mesh_instance.queue_free()
 		_mesh_instance = null
 	_build_collision_from(t.collision_heights)
+	_load_cover(source)
 	_clear_chunks()
-	_chunk_cells = maxi(1, int(round(chunk_m / _cell)))
+	# Bigger maps get bigger chunks, so there are never many more of them
+	# than on a 1 km map (each is a draw call).
+	_chunk_cells = maxi(1, int(round(chunk_m * maxf(1.0, size_m / 1024.0) / _cell)))
 	_chunks_per_side = ceili(float(_samples - 1) / _chunk_cells)
 	# The editor has no player to follow: show everything a little finer.
 	var coarse_step := editor_step if Engine.is_editor_hint() else far_step
@@ -261,8 +271,38 @@ func _terrain_material() -> ShaderMaterial:
 	if _material == null:
 		_material = ShaderMaterial.new()
 		_material.shader = preload("res://shaders/terrain.gdshader")
+		for surface in SURFACES:
+			for kind in ["colour", "normal"]:
+				var path: String = GROUND_TEXTURES % [surface, kind]
+				if ResourceLoader.exists(path):
+					_material.set_shader_parameter("%s_%s" % [surface, kind], load(path))
 	_material.set_shader_parameter("grid_spacing", grid_spacing_m)
 	return _material
+
+
+## Give the ground its surfaces: the map's ground cover says what goes where.
+func _load_cover(source: Object) -> void:
+	_cover = null
+	var mat := _terrain_material()
+	var g: Dictionary = {}
+	if source.has_method("get_ground_cover"):
+		g = source.get_ground_cover()
+	if g.has("data"):
+		_cover = Image.create_from_data(g.cells, g.cells, false, Image.FORMAT_RGBA8, g.data)
+		mat.set_shader_parameter("cover", ImageTexture.create_from_image(_cover))
+		mat.set_shader_parameter("map_size", size_m)
+	mat.set_shader_parameter("has_cover", _cover != null)
+
+
+## What the ground is made of at a world-space XZ position: r = forest floor,
+## g = bare earth, b = rock, a = damp (each 0..1; all 0 is grass).
+func get_cover_at(world_x: float, world_z: float) -> Color:
+	if _cover == null:
+		return Color(0.0, 0.0, 0.0, 0.0)
+	var n := _cover.get_width()
+	var local := to_local(Vector3(world_x, 0.0, world_z))
+	return _cover.get_pixel(clampi(int((local.x / size_m + 0.5) * n), 0, n - 1),
+		clampi(int((local.z / size_m + 0.5) * n), 0, n - 1))
 
 
 ## Terrain height in metres at a world-space XZ position (bilinear).
@@ -433,11 +473,7 @@ func _build_mesh() -> void:
 func _update_material() -> void:
 	if _mesh_instance == null:
 		return
-	if _material == null:
-		_material = ShaderMaterial.new()
-		_material.shader = preload("res://shaders/terrain.gdshader")
-	_material.set_shader_parameter("grid_spacing", grid_spacing_m)
-	_mesh_instance.material_override = _material
+	_mesh_instance.material_override = _terrain_material()
 
 
 ## Collision from heights already divided by the cell size (see below).

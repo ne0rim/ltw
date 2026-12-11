@@ -50,6 +50,9 @@ func _init() -> void:
 	for anim_name in _player.get_animation_list():
 		_player.get_animation(anim_name).loop_mode = Animation.LOOP_LINEAR
 	_tree = _build_tree()
+	# Advanced by hand (advance()), so far-off soldiers can be animated less
+	# often than near ones.
+	_tree.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
 	_rig.add_child(_tree)
 	dress(DEFAULT_OUTFIT)
 
@@ -109,6 +112,12 @@ func animate(speed: float, aiming: bool, delta: float, stance := "standing") -> 
 	_tree.set("parameters/gait/blend_amount", run_t)
 	_tree.set("parameters/move/blend_amount", clampf(speed / 0.6, 0.0, 1.0))
 	_tree.set("parameters/aim/blend_amount", smoothstep(0.0, 1.0, _aim))
+
+
+## Move the animation on by `delta` seconds.
+func advance(delta: float) -> void:
+	if _tree.active:
+		_tree.advance(delta)
 
 
 ## Stop animating and hold the current pose (e.g. when killed).

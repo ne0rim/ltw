@@ -118,13 +118,18 @@ impl<'a> Ground<'a> {
         self.exposure[cell]
     }
 
-    /// Cover near a point: boulders and barricades are full cover, trees
+    /// Cover near a point: boulders, logs and barricades are full cover, trees
     /// half. 0 none .. 1 full.
     pub fn cover_near(&self, p: [f32; 3]) -> f32 {
         let mut cover = 0.0;
         for (_, o) in self.map.objects_within(p, weights::COVER_RADIUS_M) {
             cover += match o.kind {
-                ObjectKind::Boulder | ObjectKind::Barricade => weights::HARD_COVER,
+                ObjectKind::Boulder
+                | ObjectKind::Barricade
+                | ObjectKind::Log
+                | ObjectKind::Stump
+                | ObjectKind::Hedgerow
+                | ObjectKind::Building => weights::HARD_COVER,
                 ObjectKind::Tree => weights::SOFT_COVER,
                 ObjectKind::AmmoBox => 0.0,
             };

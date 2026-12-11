@@ -75,12 +75,16 @@ ltw/
       event_log.rs          Buffered sim event log with repeats collapsed
       data.rs               Loads the JSON in core/data (embedded at build)
       rng.rs                Seeded random numbers
-      bin/mapgen.rs         Map generator (developer tool)
+      bin/mapgen/           Map generator (developer tool): main.rs places
+                            things, landform.rs shapes the ground,
+                            erosion.rs weathers it, cover.rs says what
+                            the ground is made of
     data/
       weapons.json          Weapon stats
       veterancy.json        Veterancy levels
       surnames.json         Soldier names
-      maps/hill/            The training map: map.json + heights.bin (LFS)
+      maps/hill/            The training map: map.json, heights.bin and
+                            ground.bin (LFS)
   godot-extension/          Rust <-> Godot bridge (builds ltw_godot.dll)
     src/
       sim_bridge.rs         SimBridge node: owns the sim, ticks it, exposes

@@ -254,6 +254,8 @@ mod tests {
             forces: Vec::new(),
             heights: None,
             index: None,
+            ground: None,
+            cover: None,
         });
         sim.spawn_platoon([0.0, 0.0, 0.0], 0.0);
         let section = sim

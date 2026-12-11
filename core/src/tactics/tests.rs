@@ -19,6 +19,8 @@ fn flat_map(objects: Vec<MapObject>) -> MapDef {
         forces: Vec::new(),
         heights: None,
         index: None,
+        ground: None,
+        cover: None,
     };
     map.prepare();
     map

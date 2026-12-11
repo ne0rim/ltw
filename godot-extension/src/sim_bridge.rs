@@ -275,6 +275,16 @@ impl SimBridge {
             .unwrap_or_default()
     }
 
+    /// What the ground is made of (see `map_dicts::ground_cover`). Empty if
+    /// the map has no ground cover.
+    #[func]
+    fn get_ground_cover(&self) -> VarDictionary {
+        self.sim
+            .map()
+            .map(map_dicts::ground_cover)
+            .unwrap_or_default()
+    }
+
     /// Everything placed on the map (barricades, ammo boxes), as Dictionaries:
     /// id, kind, position (centre of its base), yaw, and size (length across
     /// its front, height, thickness front to back). For overviews such as the
@@ -394,7 +404,12 @@ impl SimBridge {
     /// while the AI is in command (dev mode); their AI platoons plan again.
     /// Returns false if nothing was placed.
     #[func]
-    fn dev_place_units(&mut self, unit_ids: PackedInt32Array, target: Vector3, facing: f32) -> bool {
+    fn dev_place_units(
+        &mut self,
+        unit_ids: PackedInt32Array,
+        target: Vector3,
+        facing: f32,
+    ) -> bool {
         self.sim
             .dev_place_units(&ids_of(&unit_ids), [target.x, target.y, target.z], facing)
     }

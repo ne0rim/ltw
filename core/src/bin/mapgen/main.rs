@@ -4,32 +4,42 @@
 //! cargo run --release --bin mapgen
 //! ```
 //!
-//! makes `core/data/maps/hill/` (`map.json` + `heights.bin`). Rebuild the core
-//! afterwards so it embeds the new files. The output is deterministic: running
+//! makes every map: `core/data/maps/<id>/` (`map.json`, `heights.bin`,
+//! `ground.bin`). Name maps to make only those (`... --bin mapgen -- mortain`).
+//! Rebuild the core afterwards so it embeds the new files. The output is deterministic: running
 //! it again gives the same map. Hand edits to `map.json` (objects, forces) are
 //! overwritten by a re-run, so re-run only when the generated ground changes.
 //!
-//! The "hill" map (the training map): 1024 m square at 0.5 m resolution. A
-//! long, gentle rise covers most of the map: the summit (100 m up) sits in the
-//! north-east corner and the slope runs out about 1000 m, so only the
-//! south-west corner is flat. The ground is rough on a small scale (ripples
-//! and hummocks up to about 1 m), flattened under objects so they sit level.
+//! Mortain (the battalion defence) is in `mortain.rs`.
+//!
+//! The "hill" map (the training map): 1024 m square at 0.5 m resolution. The
+//! summit (100 m up) sits in the north-east corner. Two spurs with knolls run
+//! down from it, with draws between them, to a stream valley along the foot;
+//! only the south-west corner is low ground (see `landform`). Rain has cut
+//! gullies in it (`erosion`), and it's rough on a small scale (bumps and
+//! hummocks), flattened under objects so they sit level.
 //! Red holds the summit behind sandbag barricades facing south-west; Blue (the
 //! player's platoon) starts in the south-west corner, about 1050 m from the
 //! summit, with an ammo box behind it. Woods, lone trees and boulders are
 //! scattered over the map, kept off the starts, the barricades and the
 //! summit's field of fire. The slopes are more wooded than the low ground,
-//! and a forest winds up the south-west slope from near Blue's start to the
-//! edge of the summit's field of fire: a covered way up, with trunks thick
-//! enough to hide a soldier.
+//! and a forest winds up the central draw from near Blue's start to the edge
+//! of the summit's field of fire: a covered way up, with trunks thick enough
+//! to hide a soldier.
 
-use std::f32::consts::PI;
+mod cover;
+mod erosion;
+mod landform;
+mod mortain;
+mod sketch;
+
+use std::f32::consts::FRAC_1_SQRT_2;
 use std::fs;
 use std::path::PathBuf;
 
 use ltw_core::components::{Area, Controller, Mission, MissionKind, Side};
 use ltw_core::map::{
-    ForceDef, Heightfield, MapDef, MapObject, ObjectKind, TerrainDef, yaw_from_heading,
+    ForceDef, GroundDef, Heightfield, MapDef, MapObject, ObjectKind, TerrainDef, yaw_from_heading,
 };
 use ltw_core::rng::SimRng;
 
@@ -37,24 +47,12 @@ const SIZE_M: f32 = 1024.0;
 const CELL_M: f32 = 0.5;
 const SAMPLES: usize = (SIZE_M / CELL_M) as usize + 1;
 
-/// The hill: summit position (x, z), height, flat top and foot radius.
+/// The summit (x, z), and where Blue's platoon starts.
 const SUMMIT: [f32; 2] = [440.0, -440.0];
-const HILL_HEIGHT_M: f32 = 100.0;
-const SUMMIT_FLAT_M: f32 = 35.0;
-const HILL_FOOT_M: f32 = 1000.0;
-/// Rolling ground: (amplitude m, wavelength m) of each layer, broad to fine.
-/// The fine layers are the small bumps you feel underfoot.
-const ROLL: [(f32, f32); 5] = [
-    (2.0, 220.0),
-    (0.8, 70.0),
-    (0.5, 10.0),
-    (0.25, 4.0),
-    (0.08, 1.5),
+const BLUE_START: [f32; 2] = [
+    SUMMIT[0] - BLUE_DISTANCE_M * FRAC_1_SQRT_2,
+    SUMMIT[1] + BLUE_DISTANCE_M * FRAC_1_SQRT_2,
 ];
-/// Hummocks: how many, their radius and height ranges (m).
-const HUMMOCKS: usize = 6000;
-const HUMMOCK_RADIUS: (f32, f32) = (1.5, 5.0);
-const HUMMOCK_HEIGHT: (f32, f32) = (0.2, 1.0);
 /// Objects stand on level ground: flat under them, blending back to the
 /// natural ground over this distance (m).
 const PAD_BLEND_M: f32 = 1.5;
@@ -91,10 +89,29 @@ const FOREST_EDGE_M: f32 = 30.0;
 /// middle, but never closer than `TRUNK_GAP_M` to another trunk.
 const FOREST_EXTRA_CHANCE: f32 = 0.85;
 const TRUNK_GAP_M: f32 = 3.0;
-const CANOPY_RADIUS: (f32, f32) = (2.5, 5.0);
-/// Boulders: how many, and their size across (m).
-const BOULDERS: usize = 350;
+/// The canopy's radius, as a share of the tree's height.
+const CANOPY_SHARE: (f32, f32) = (0.17, 0.27);
+/// Boulders: spots tried, the chance each is kept (in the open, beside the
+/// stream, on steep ground), and their size across (m).
+const BOULDER_TRIES: usize = 26_000;
+const BOULDER_CHANCE: (f32, f32, f32) = (0.016, 0.22, 0.07);
 const BOULDER_SIZE: (f32, f32) = (0.6, 2.4);
+/// "Beside the stream" is this far from the middle of it (m); "steep" is at
+/// least this (rise over run).
+const BOULDER_STREAM_M: (f32, f32) = (2.0, 14.0);
+const BOULDER_STEEP: f32 = 0.3;
+/// Fallen logs and stumps, in the woods: spots tried, the chance of each
+/// where the trees are thickest, and how much bigger than the models (the
+/// log is 3.05 x 0.28 x 0.28 m, the stump 1.59 x 0.57 x 1.43 m).
+const DEADWOOD_TRIES: usize = 16_000;
+const LOG_CHANCE: f32 = 0.05;
+const STUMP_CHANCE: f32 = 0.05;
+const LOG_SCALE: (f32, f32) = (1.3, 2.0);
+const STUMP_SCALE: (f32, f32) = (0.7, 1.1);
+/// Trees this close make it woods, and this many make it thick (m).
+const WOODS_REACH_M: f32 = 14.0;
+const WOODS_THICK: f32 = 5.0;
+
 /// Model variants per kind (the client picks model n, wrapping).
 const VARIANTS: u8 = 4;
 /// No trees or boulders this close to: the summit, Blue's start, and any
@@ -102,16 +119,61 @@ const VARIANTS: u8 = 4;
 const SUMMIT_CLEAR_M: f32 = 90.0;
 const START_CLEAR_M: f32 = 40.0;
 const OBJECT_CLEAR_M: f32 = 12.0;
+/// ...or the middle of the stream (m).
+const STREAM_CLEAR_M: f32 = 6.0;
 
 /// Blue starts this far from the summit, toward the south-west.
 const BLUE_DISTANCE_M: f32 = 1050.0;
+/// Forward ammo boxes: the compass bearings from the summit to look for the
+/// tree line along (the forest up the central draw, and the wood to the
+/// north-west), how far in from the first trees, and the room kept round
+/// each (no trunk this close; no rock or log either) (m).
+const AMMO_BEARINGS: [f32; 3] = [195.0, 225.0, 295.0];
+const AMMO_INSIDE_M: f32 = 6.0;
+const AMMO_CLEAR_M: f32 = 3.0;
+
 /// Barricades on the summit: distance out from it and compass bearings.
 const BARRICADE_RING_M: f32 = 48.0;
 const FRONT_BEARINGS: [f32; 3] = [195.0, 225.0, 255.0];
 const FLANK_BEARINGS: [f32; 2] = [150.0, 300.0];
 
 fn main() {
-    let mut heights = natural_ground();
+    let wanted: Vec<String> = std::env::args().skip(1).collect();
+    let all = wanted.is_empty();
+    if all || wanted.iter().any(|m| m == "hill") {
+        hill();
+    }
+    if all || wanted.iter().any(|m| m == "mortain") {
+        let (map, heights, ground) = mortain::build();
+        write(&map, &heights, &ground);
+    }
+}
+
+/// Save a map's folder: map.json, heights.bin, ground.bin.
+fn write(map: &MapDef, heights: &[u8], ground: &[u8]) {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("data/maps")
+        .join(&map.id);
+    fs::create_dir_all(&dir).expect("create map folder");
+    fs::write(dir.join("heights.bin"), heights).expect("write heights.bin");
+    fs::write(dir.join("ground.bin"), ground).expect("write ground.bin");
+    let json = serde_json::to_string_pretty(map).expect("map to JSON");
+    fs::write(dir.join("map.json"), json + "\n").expect("write map.json");
+    let mut counts = std::collections::BTreeMap::new();
+    for o in &map.objects {
+        *counts.entry(o.kind.name()).or_insert(0) += 1;
+    }
+    println!(
+        "wrote {}: {} objects {counts:?}, {} forces",
+        dir.display(),
+        map.objects.len(),
+        map.forces.len()
+    );
+}
+
+/// Hill 100, the training map.
+fn hill() {
+    let mut heights = landform::ground();
     let raw = Heightfield::new(SAMPLES, CELL_M, heights.clone());
     let ground = |x: f32, z: f32| raw.height_at(x, z);
 
@@ -171,7 +233,37 @@ fn main() {
             .map(|o| ([o.position[0], o.position[2]], OBJECT_CLEAR_M)),
     );
     objects.extend(trees(&field, &clear));
+
+    // Ammo boxes just inside the tree line below the summit, where the
+    // attackers can refill before going in. Level the ground under them and
+    // stand everything on the new ground.
+    let boxes = forward_ammo(&objects);
+    let mut heights = field.heights.clone();
+    for o in &boxes {
+        flatten_under(&mut heights, o);
+    }
+    let field = Heightfield::new(SAMPLES, CELL_M, heights);
+    let ground = |x: f32, z: f32| field.height_at(x, z);
+    clear.extend(
+        boxes
+            .iter()
+            .map(|o| ([o.position[0], o.position[2]], AMMO_CLEAR_M)),
+    );
+    objects.extend(boxes);
+    for o in &mut objects {
+        o.position[1] = ground(o.position[0], o.position[2]);
+    }
     objects.extend(boulders(&field, &clear));
+    let fallen = deadwood(&field, &clear, &objects);
+    objects.extend(fallen);
+    let stream = landform::stream_line();
+    let (cover_cells, ground_cover) = cover::ground_cover(
+        &field,
+        &objects,
+        SIZE_M,
+        &|x, z| landform::stream_distance(&stream, x, z),
+        &|_, _| 0.0,
+    );
 
     let on_ground = |p: [f32; 2]| [p[0], ground(p[0], p[1]), p[1]];
     let summit = on_ground(SUMMIT);
@@ -221,15 +313,21 @@ fn main() {
             cell_m: CELL_M,
             heights_file: "heights.bin".into(),
         }),
+        ground: Some(GroundDef {
+            cells: cover_cells,
+            file: "ground.bin".into(),
+        }),
         objects,
         forces,
         heights: None,
+        cover: None,
         index: None,
     };
 
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/maps/hill");
     fs::create_dir_all(&dir).expect("create map folder");
     fs::write(dir.join("heights.bin"), field.to_bytes()).expect("write heights.bin");
+    fs::write(dir.join("ground.bin"), ground_cover).expect("write ground.bin");
     let json = serde_json::to_string_pretty(&map).expect("map to JSON");
     fs::write(dir.join("map.json"), json + "\n").expect("write map.json");
 
@@ -246,6 +344,61 @@ fn main() {
     println!("rebuild the core to embed it (cargo build)");
 }
 
+/// Ammo boxes a few metres inside the tree line below the summit: along each
+/// of `AMMO_BEARINGS`, find where the trees start, go a little further in,
+/// and take the first spot with room between the trunks. Facing away from
+/// the summit, toward whoever comes up through the trees.
+fn forward_ammo(objects: &[MapObject]) -> Vec<MapObject> {
+    let trees: Vec<[f32; 2]> = objects
+        .iter()
+        .filter(|o| o.kind == ObjectKind::Tree)
+        .map(|o| [o.position[0], o.position[2]])
+        .collect();
+    let mut out = Vec::new();
+    for bearing in AMMO_BEARINGS {
+        let rad = bearing.to_radians();
+        let dir = [rad.sin(), -rad.cos()];
+        let at = |d: f32| [SUMMIT[0] + dir[0] * d, SUMMIT[1] + dir[1] * d];
+        // The tree line: the third-nearest trunk within 8 m of this line.
+        let mut along: Vec<f32> = trees
+            .iter()
+            .filter_map(|t| {
+                let (dx, dz) = (t[0] - SUMMIT[0], t[1] - SUMMIT[1]);
+                let d = dx * dir[0] + dz * dir[1];
+                let off = (dx * dir[1] - dz * dir[0]).abs();
+                (d > SUMMIT_CLEAR_M && off < 8.0).then_some(d)
+            })
+            .collect();
+        along.sort_by(f32::total_cmp);
+        let Some(edge) = along.get(2) else { continue };
+        let room = |p: [f32; 2]| {
+            trees
+                .iter()
+                .all(|t| (t[0] - p[0]).hypot(t[1] - p[1]) >= AMMO_CLEAR_M)
+        };
+        let spot = (0..12)
+            .map(|k| edge + AMMO_INSIDE_M + k as f32)
+            .flat_map(|d| {
+                [0.0, -2.0, 2.0].map(|side| {
+                    let p = at(d);
+                    [p[0] + dir[1] * side, p[1] - dir[0] * side]
+                })
+            })
+            .find(|p| room(*p));
+        let Some(p) = spot else { continue };
+        out.push(MapObject {
+            kind: ObjectKind::AmmoBox,
+            position: [p[0], 0.0, p[1]],
+            facing_deg: (bearing + 180.0).rem_euclid(360.0),
+            length_m: 0.9,
+            height_m: 0.5,
+            thickness_m: 0.55,
+            ..Default::default()
+        });
+    }
+    out
+}
+
 /// Is a spot inside any clear zone?
 fn in_clear(x: f32, z: f32, clear: &[([f32; 2], f32)]) -> bool {
     clear
@@ -260,12 +413,14 @@ fn trees(field: &Heightfield, clear: &[([f32; 2], f32)]) -> Vec<MapObject> {
     let mut rng = SimRng::new(2024);
     let range = |r: (f32, f32), rng: &mut SimRng| r.0 + (r.1 - r.0) * rng.unit();
     let half = SIZE_M * 0.5 - 4.0;
+    let stream = landform::stream_line();
+    let wet = |x: f32, z: f32| landform::stream_distance(&stream, x, z) < STREAM_CLEAR_M;
     let cells = (SIZE_M / TREE_SPACING_M) as i32;
     let tree = |x: f32, z: f32, rng: &mut SimRng| {
         let (height, trunk, canopy) = (
             range(TREE_HEIGHT, rng),
             range(TRUNK_DIAMETER, rng),
-            range(CANOPY_RADIUS, rng),
+            range(CANOPY_SHARE, rng),
         );
         let (facing, variant) = (rng.unit() * 360.0, rng.below(VARIANTS as u32) as u8);
         MapObject {
@@ -276,7 +431,7 @@ fn trees(field: &Heightfield, clear: &[([f32; 2], f32)]) -> Vec<MapObject> {
             height_m: height,
             thickness_m: trunk,
             variant,
-            canopy_m: canopy,
+            canopy_m: height * canopy,
         }
     };
     let mut out = Vec::new();
@@ -289,11 +444,11 @@ fn trees(field: &Heightfield, clear: &[([f32; 2], f32)]) -> Vec<MapObject> {
             let candidate = tree(0.0, 0.0, &mut rng);
             let x = -half + (cx as f32 + jitter[0]) * TREE_SPACING_M;
             let z = -half + (cz as f32 + jitter[1]) * TREE_SPACING_M;
-            if x.abs() > half || z.abs() > half || in_clear(x, z, clear) {
+            if x.abs() > half || z.abs() > half || in_clear(x, z, clear) || wet(x, z) {
                 continue;
             }
             let woods = value_noise(x / WOODS_WAVE_M, z / WOODS_WAVE_M, 10) * 0.5 + 0.5;
-            let on_slope = (SLOPE_BAND_M.0..SLOPE_BAND_M.1).contains(&hill(x, z));
+            let on_slope = (SLOPE_BAND_M.0..SLOPE_BAND_M.1).contains(&landform::hill(x, z));
             let edge = if on_slope {
                 (
                     WOODS_EDGE.0 - SLOPE_WOODS_BONUS,
@@ -324,7 +479,7 @@ fn trees(field: &Heightfield, clear: &[([f32; 2], f32)]) -> Vec<MapObject> {
             let candidate = tree(0.0, 0.0, &mut rng);
             let x = -half + (cx as f32 + 0.5 + jitter[0]) * TREE_SPACING_M;
             let z = -half + (cz as f32 + 0.5 + jitter[1]) * TREE_SPACING_M;
-            if x.abs() > half || z.abs() > half || in_clear(x, z, clear) {
+            if x.abs() > half || z.abs() > half || in_clear(x, z, clear) || wet(x, z) {
                 continue;
             }
             if keep >= forest(x, z) * FOREST_EXTRA_CHANCE {
@@ -359,28 +514,55 @@ fn forest(x: f32, z: f32) -> f32 {
     if !(FOREST_FROM_M..FOREST_TO_M).contains(&along) {
         return 0.0;
     }
-    let wind = FOREST_WIND_M * value_noise(along / FOREST_WIND_WAVE_M, 0.5, 42);
-    let off = (across - wind).abs() - FOREST_HALF_WIDTH_M;
+    let off = (across - forest_wind(along)).abs() - FOREST_HALF_WIDTH_M;
     let side = 1.0 - smooth((off / FOREST_EDGE_M).clamp(0.0, 1.0));
     // Ragged ends rather than a straight cut.
     let ends = ((along - FOREST_FROM_M) / 25.0).min((FOREST_TO_M - along) / 60.0);
     side * smooth(ends.clamp(0.0, 1.0))
 }
 
-/// Boulders scattered at random, a quarter sunk into the ground.
+/// How far the forest's middle line winds to the side, `along` metres out.
+fn forest_wind(along: f32) -> f32 {
+    FOREST_WIND_M * value_noise(along / FOREST_WIND_WAVE_M, 0.5, 42)
+}
+
+/// The middle of the forest, `along` metres out from the summit.
+fn forest_line(along: f32) -> [f32; 2] {
+    let rad = FOREST_BEARING.to_radians();
+    let (out, side) = ([rad.sin(), -rad.cos()], [rad.cos(), rad.sin()]);
+    let wind = forest_wind(along);
+    [
+        SUMMIT[0] + out[0] * along + side[0] * wind,
+        SUMMIT[1] + out[1] * along + side[1] * wind,
+    ]
+}
+
+/// Boulders, a quarter sunk into the ground: a few anywhere, more on steep
+/// ground, most along the stream.
 fn boulders(field: &Heightfield, clear: &[([f32; 2], f32)]) -> Vec<MapObject> {
     let mut rng = SimRng::new(77);
     let half = SIZE_M * 0.5 - 4.0;
+    let stream = landform::stream_line();
     let mut out = Vec::new();
-    for _ in 0..BOULDERS {
+    for _ in 0..BOULDER_TRIES {
         let (x, z) = (
             -half + 2.0 * half * rng.unit(),
             -half + 2.0 * half * rng.unit(),
         );
+        let keep = rng.unit();
         let size = BOULDER_SIZE.0 + (BOULDER_SIZE.1 - BOULDER_SIZE.0) * rng.unit();
         let (deep, tall) = (0.6 + 0.4 * rng.unit(), 0.5 + 0.3 * rng.unit());
         let (facing, variant) = (rng.unit() * 360.0, rng.below(VARIANTS as u32) as u8);
-        if in_clear(x, z, clear) {
+        let water = landform::stream_distance(&stream, x, z);
+        let (open, wet, steep) = BOULDER_CHANCE;
+        let chance = if (BOULDER_STREAM_M.0..BOULDER_STREAM_M.1).contains(&water) {
+            wet
+        } else if cover::slope(field, x, z) >= BOULDER_STEEP {
+            steep
+        } else {
+            open
+        };
+        if keep >= chance || in_clear(x, z, clear) {
             continue;
         }
         let height = size * tall;
@@ -398,59 +580,67 @@ fn boulders(field: &Heightfield, clear: &[([f32; 2], f32)]) -> Vec<MapObject> {
     out
 }
 
-/// The ground before anything is placed: the hill, rolling layers, hummocks.
-fn natural_ground() -> Vec<f32> {
-    let half = SIZE_M * 0.5;
-    let mut out = Vec::with_capacity(SAMPLES * SAMPLES);
-    for iz in 0..SAMPLES {
-        for ix in 0..SAMPLES {
-            let x = ix as f32 * CELL_M - half;
-            let z = iz as f32 * CELL_M - half;
-            out.push(hill(x, z) + rolling(x, z));
+/// Fallen logs and stumps in the woods, clear of what's already standing.
+fn deadwood(
+    field: &Heightfield,
+    clear: &[([f32; 2], f32)],
+    standing: &[MapObject],
+) -> Vec<MapObject> {
+    let mut rng = SimRng::new(411);
+    let half = SIZE_M * 0.5 - 6.0;
+    let mut out: Vec<MapObject> = Vec::new();
+    for _ in 0..DEADWOOD_TRIES {
+        let (x, z) = (
+            -half + 2.0 * half * rng.unit(),
+            -half + 2.0 * half * rng.unit(),
+        );
+        let (keep, big, turn) = (rng.unit(), rng.unit(), rng.unit());
+        if in_clear(x, z, clear) {
+            continue;
         }
-    }
-    add_hummocks(&mut out);
-    out
-}
-
-/// The hill: flat on top, falling off smoothly (a cosine) to its foot.
-fn hill(x: f32, z: f32) -> f32 {
-    let d = ((x - SUMMIT[0]).powi(2) + (z - SUMMIT[1]).powi(2)).sqrt();
-    let t = ((d - SUMMIT_FLAT_M) / (HILL_FOOT_M - SUMMIT_FLAT_M)).clamp(0.0, 1.0);
-    HILL_HEIGHT_M * 0.5 * (1.0 + (PI * t).cos())
-}
-
-/// Layers of smooth noise, broad to fine.
-fn rolling(x: f32, z: f32) -> f32 {
-    ROLL.iter()
-        .enumerate()
-        .map(|(i, (amp, wave))| amp * value_noise(x / wave, z / wave, i as u32))
-        .sum()
-}
-
-/// Scattered mounds: round bumps of random size, enough to hide a prone man.
-fn add_hummocks(heights: &mut [f32]) {
-    let half = SIZE_M * 0.5;
-    let mut rng = SimRng::new(1985);
-    let mut range = |r: (f32, f32)| r.0 + (r.1 - r.0) * rng.unit();
-    for _ in 0..HUMMOCKS {
-        let (cx, cz) = (range((-half, half)), range((-half, half)));
-        let radius = range(HUMMOCK_RADIUS);
-        let height = range(HUMMOCK_HEIGHT);
-        let reach = (radius / CELL_M).ceil() as i64;
-        let (ix0, iz0) = (((cx + half) / CELL_M) as i64, ((cz + half) / CELL_M) as i64);
-        for iz in (iz0 - reach).max(0)..=(iz0 + reach).min(SAMPLES as i64 - 1) {
-            for ix in (ix0 - reach).max(0)..=(ix0 + reach).min(SAMPLES as i64 - 1) {
-                let x = ix as f32 * CELL_M - half;
-                let z = iz as f32 * CELL_M - half;
-                let d = ((x - cx).powi(2) + (z - cz).powi(2)).sqrt() / radius;
-                if d < 1.0 {
-                    heights[iz as usize * SAMPLES + ix as usize] +=
-                        height * 0.5 * (1.0 + (PI * d).cos());
-                }
+        let d = |o: &MapObject| (o.position[0] - x).hypot(o.position[2] - z);
+        let trees = standing
+            .iter()
+            .filter(|o| o.kind == ObjectKind::Tree && d(o) < WOODS_REACH_M)
+            .count();
+        let thick = (trees as f32 / WOODS_THICK).min(1.0);
+        if trees < 2 || keep >= thick * (LOG_CHANCE + STUMP_CHANCE) {
+            continue;
+        }
+        let is_log = keep < thick * LOG_CHANCE;
+        let room = if is_log { 2.0 } else { 1.4 };
+        if standing.iter().chain(&out).any(|o| d(o) < room) {
+            continue;
+        }
+        let ground = field.height_at(x, z);
+        out.push(if is_log {
+            let s = LOG_SCALE.0 + (LOG_SCALE.1 - LOG_SCALE.0) * big;
+            // Logs lie across the slope (their front faces downhill).
+            let (dx, dz) = cover::downhill(field, x, z);
+            let facing = dx.atan2(-dz).to_degrees() + (turn - 0.5) * 30.0;
+            MapObject {
+                kind: ObjectKind::Log,
+                position: [x, ground - 0.06, z],
+                facing_deg: facing.rem_euclid(360.0),
+                length_m: 3.05 * s,
+                height_m: 0.28 * s,
+                thickness_m: 0.28 * s,
+                ..Default::default()
             }
-        }
+        } else {
+            let s = STUMP_SCALE.0 + (STUMP_SCALE.1 - STUMP_SCALE.0) * big;
+            MapObject {
+                kind: ObjectKind::Stump,
+                position: [x, ground - 0.08, z],
+                facing_deg: turn * 360.0,
+                length_m: 1.59 * s,
+                height_m: 0.57 * s,
+                thickness_m: 1.43 * s,
+                ..Default::default()
+            }
+        });
     }
+    out
 }
 
 /// Level the ground under an object at the height of its centre: flat under

@@ -118,7 +118,7 @@ fn spots_behind(map: &MapDef, o: &MapObject, threat: [f32; 3]) -> Vec<([f32; 3],
             behind(o.length_m.max(o.thickness_m) * 0.5),
             Stance::Crouching,
         )],
-        ObjectKind::Boulder => {
+        ObjectKind::Boulder | ObjectKind::Stump => {
             let top = o.position[1] + o.height_m - map.height_at(o.position[0], o.position[2]);
             let stance = if top >= tuning::CROUCH_BEHIND_M {
                 Stance::Crouching
@@ -127,8 +127,14 @@ fn spots_behind(map: &MapDef, o: &MapObject, threat: [f32; 3]) -> Vec<([f32; 3],
             };
             vec![(behind(o.length_m.max(o.thickness_m) * 0.5), stance)]
         }
-        // Along the wall, on the side away from the threat.
-        ObjectKind::Barricade => {
+        // Along the wall, log, hedgerow or building, on the side away from
+        // the threat.
+        ObjectKind::Barricade | ObjectKind::Log | ObjectKind::Hedgerow | ObjectKind::Building => {
+            let stance = if o.height_m >= tuning::CROUCH_BEHIND_M {
+                Stance::Crouching
+            } else {
+                Stance::Prone
+            };
             let yaw = o.yaw();
             let ahead = place(o.position, yaw, 0.0, 1.0);
             let front = [ahead[0] - o.position[0], ahead[2] - o.position[2]];
@@ -141,10 +147,7 @@ fn spots_behind(map: &MapDef, o: &MapObject, threat: [f32; 3]) -> Vec<([f32; 3],
             (0..n)
                 .map(|i| {
                     let along = -o.length_m * 0.5 + o.length_m * (i as f32 + 0.5) / n as f32;
-                    (
-                        on_ground(place(o.position, yaw, along, forward)),
-                        Stance::Crouching,
-                    )
+                    (on_ground(place(o.position, yaw, along, forward)), stance)
                 })
                 .collect()
         }

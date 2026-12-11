@@ -399,6 +399,17 @@ func _draw_static() -> void:
 			m.draw_circle(_to_map(o.position), r, Color(0.12, 0.25, 0.12, 0.85))
 		elif o.kind == "boulder":
 			m.draw_circle(_to_map(o.position), maxf(1.0, float(o.length) * 0.5 * px_per_m), Color(0.6, 0.6, 0.58))
+		elif o.kind == "building" or o.kind == "hedgerow":
+			var right := Vector3(cos(o.yaw), 0.0, -sin(o.yaw))
+			var front := Vector3(-sin(o.yaw), 0.0, -cos(o.yaw))
+			var hl := right * float(o.length) * 0.5
+			var ht := front * float(o.thickness) * 0.5
+			var c: Vector3 = o.position
+			var pts := PackedVector2Array([_to_map(c - hl - ht), _to_map(c + hl - ht), _to_map(c + hl + ht), _to_map(c - hl + ht)])
+			m.draw_colored_polygon(pts, Color(0.55, 0.52, 0.48) if o.kind == "building" else Color(0.2, 0.32, 0.12, 0.9))
+		elif o.kind == "log":
+			var along: Vector3 = Vector3(cos(o.yaw), 0.0, -sin(o.yaw)) * float(o.length) * 0.5
+			m.draw_line(_to_map(o.position - along), _to_map(o.position + along), Color(0.42, 0.31, 0.2), 1.5)
 
 	# Barricades: a thick line along their front.
 	for o in objects:

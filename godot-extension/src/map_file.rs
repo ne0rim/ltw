@@ -96,6 +96,16 @@ impl MapFile {
             .unwrap_or_default()
     }
 
+    /// What the ground is made of (see `map_dicts::ground_cover`). Empty if
+    /// the map has no ground cover.
+    #[func]
+    fn get_ground_cover(&self) -> VarDictionary {
+        self.map
+            .as_ref()
+            .map(map_dicts::ground_cover)
+            .unwrap_or_default()
+    }
+
     /// Every object on the map (see `SimBridge.get_map_objects`).
     #[func]
     fn get_map_objects(&self) -> VarArray {
